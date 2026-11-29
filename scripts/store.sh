@@ -89,6 +89,11 @@ done
 /usr/libexec/PlistBuddy -c "Print :NSAppTransportSecurity" "$APP/Contents/Info.plist" >/dev/null 2>&1 \
     && refuse "the build still allows plain HTTP; DISTRIBUTION=1 should have removed that."
 
+# The check App Store Connect makes after upload, made before it: error 91109.
+if xattr -rl "$APP" 2>/dev/null | grep -q "com.apple.quarantine"; then
+    refuse "a file in the app carries the quarantine attribute; build-app.sh should have cleared it."
+fi
+
 say "installer package"
 rm -f "$PKG"
 productbuild --component "$APP" /Applications --sign "$INSTALLER" "$PKG" >/dev/null

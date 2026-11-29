@@ -63,6 +63,11 @@ if [ ! -f build/AppIcon.icns ] || [ scripts/make-icon.swift -nt build/AppIcon.ic
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/"
 
+# No extended attributes inside the bundle. A file copied from Downloads (the
+# provisioning profile, in practice) carries com.apple.quarantine, and the App
+# Store refuses the whole upload over it after accepting it (error 91109).
+xattr -cr "$APP"
+
 # Inside out: the helper first, then the bundle that contains it. Hardened
 # runtime on both, which notarization requires.
 # A secure timestamp with a real identity: notarization refuses a signature
