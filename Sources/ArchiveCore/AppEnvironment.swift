@@ -43,8 +43,13 @@ public struct AppEnvironment: Sendable {
     }
 
     /// `MEETING_ARCHIVE_DB`, which the CLI honours too (SPEC §2.1).
+    ///
+    /// Ignored with a test home. A developer who exports this for the CLI (its
+    /// README suggests it) and ran `make tour` had the tour's stand-in Granola
+    /// meetings synced into their real archive: the override was read before
+    /// the test home was.
     public var archiveOverride: URL? {
-        guard let path = variables["MEETING_ARCHIVE_DB"], !path.isEmpty else { return nil }
+        guard !usesTestHome, let path = variables["MEETING_ARCHIVE_DB"], !path.isEmpty else { return nil }
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
     }
 

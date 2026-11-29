@@ -20,8 +20,18 @@ public protocol MeetingSource: Sendable {
     /// Sources that can't filter (files) ignore `since`; the store skips
     /// unchanged meetings cheaply. An adapter never writes to the archive.
     func meetings(since: String?) async throws -> [Meeting]
+
+    /// The same, with what had to be left out (SPEC §5.1).
+    func fetch(since: String?) async throws -> Fetched
 }
 
 extension MeetingSource {
     public var detail: String { name }
+
+    /// `meetings(since:)`, plus the records the source could not read. A
+    /// source that can skip one bad record and carry on implements this; the
+    /// rest get it for free and skip nothing.
+    public func fetch(since: String?) async throws -> Fetched {
+        Fetched(meetings: try await meetings(since: since))
+    }
 }

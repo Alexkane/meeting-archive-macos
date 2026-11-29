@@ -48,11 +48,11 @@ enum Tools {
    "properties": {
     "from_date": {
      "type": "string",
-     "description": "ISO date, inclusive, e.g. 2026-09-01"
+     "description": "First day to include, as YYYY-MM-DD in the user's local time zone (e.g. 2026-09-01), or an ISO-8601 timestamp"
     },
     "to_date": {
      "type": "string",
-     "description": "ISO date, inclusive"
+     "description": "Last day to include, as YYYY-MM-DD in the user's local time zone, or an ISO-8601 timestamp"
     },
     "attendee": {
      "type": "string",

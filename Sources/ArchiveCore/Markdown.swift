@@ -36,7 +36,13 @@ public enum MarkdownExport {
         return out
     }
 
-    /// Make a title safe for file names on macOS, Windows and Linux, at most 80 characters.
+    /// Bytes of a title kept in a file name. File names are limited to 255
+    /// BYTES on every common file system, and 80 characters of Japanese or
+    /// emoji are 240 to 320; this leaves room for the date, " (2)" and ".md".
+    static let maxNameBytes = 200
+
+    /// Make a title safe for file names on macOS, Windows and Linux: at most
+    /// 80 characters and `maxNameBytes` bytes.
     public static func safeName(_ title: String) -> String {
         let forbidden = Set(#"\/:*?"<>|"#.unicodeScalars)
         var cleaned = String.UnicodeScalarView()
@@ -50,13 +56,16 @@ public enum MarkdownExport {
                 inRun = false
             }
         }
-        var name = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
-        // Windows silently strips trailing dots, which would make two exports
-        // of one archive disagree about a file's name.
-        while name.hasSuffix(".") { name.removeLast() }
-        let collapsed = name.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        let short = String(String.UnicodeScalarView(collapsed.unicodeScalars.prefix(80)))
-        return short.isEmpty ? "Untitled" : short
+        let collapsed = String(cleaned).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        var short = String.UnicodeScalarView(collapsed.unicodeScalars.prefix(80))
+        // Whole code points only, so the cut never lands inside a character.
+        while String(short).utf8.count > maxNameBytes { short.removeLast() }
+        var name = String(short)
+        // Trailing dots and spaces go LAST: cutting can expose one, and
+        // Windows silently strips them, which would make two exports of one
+        // archive disagree about a file's name.
+        while name.hasSuffix(".") || name.hasSuffix(" ") { name.removeLast() }
+        return name.isEmpty ? "Untitled" : name
     }
 
     /// `YYYY-MM-DD HHMM <title>` in local time, without the `.md`.

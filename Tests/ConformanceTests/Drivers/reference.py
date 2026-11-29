@@ -6,6 +6,7 @@ through ArchiveCore and compare the results (MACOS_APP.md §8, layers 1-3).
     reference.py golden REF_REPO OUT_DB NOTE_JSON   build the golden archive
     reference.py check-backup SNAPSHOT              verify a snapshot Swift wrote
     reference.py markdown DB OUT_DIR TZ             export every meeting as Markdown
+    reference.py age-runs DB DAYS STATUS            make the archive look behind
 """
 import gzip
 import json
@@ -57,5 +58,19 @@ def markdown(db: str, out_dir: str, tz: str) -> None:
     md.export(Store(db), out_dir, tz=ZoneInfo(tz))
 
 
+def age_runs(db: str, days: str, last_status: str) -> None:
+    """Move every Granola run `days` back, and give the newest one `last_status`."""
+    from datetime import datetime, timedelta, timezone
+
+    con = sqlite3.connect(db)
+    when = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat(timespec="seconds")
+    con.execute("UPDATE sync_runs SET started_at = ?, finished_at = ? WHERE source = 'granola'", (when, when))
+    con.execute("UPDATE sync_runs SET status = ? WHERE id = (SELECT max(id) FROM sync_runs WHERE source = 'granola')",
+                (last_status,))
+    con.commit()
+    con.close()
+
+
 if __name__ == "__main__":
-    {"golden": golden, "check-backup": check_backup, "markdown": markdown}[sys.argv[1]](*sys.argv[2:])
+    {"golden": golden, "check-backup": check_backup, "markdown": markdown,
+     "age-runs": age_runs}[sys.argv[1]](*sys.argv[2:])

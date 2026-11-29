@@ -104,6 +104,12 @@ if fixedArchive == nil {
 }
 
 let server = MCPServer(archiveURL: archiveURL, refresher: refresher,
+                       // Only a helper the app set up has an app to ask. One
+                       // pointed at an explicit file syncs itself, as the CLI does.
+                       viaApp: fixedArchive == nil
+                           ? AppRefresher.live(environment: environment, archiveURL: archiveURL,
+                                               minInterval: refreshInterval)
+                           : nil,
                        refreshEnabled: {
                            // Off when the user turned it off, and paused with the rest of
                            // syncing once a trial has lapsed. Answers still come from the

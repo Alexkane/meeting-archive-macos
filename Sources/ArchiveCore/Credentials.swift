@@ -116,13 +116,23 @@ public enum Credentials {
 
     /// The Granola key, in SPEC §7's order: the `GRANOLA_API_KEY` environment
     /// variable, then the stored item.
+    ///
+    /// The variable is ignored with a test home, whose key is a made-up one in
+    /// a file: a real key exported in the developer's shell must never be sent
+    /// to the stand-in server a drill points at.
     public static func granolaKey(_ environment: AppEnvironment = .current) throws -> String? {
-        if let key = environment.variables["GRANOLA_API_KEY"], !key.isEmpty { return key }
+        if let key = fromVariable(environment) { return key }
         return try store(for: environment).granolaKey()
     }
 
     public static func hasGranolaKey(_ environment: AppEnvironment = .current) -> Bool {
-        if let key = environment.variables["GRANOLA_API_KEY"], !key.isEmpty { return true }
+        if fromVariable(environment) != nil { return true }
         return store(for: environment).hasGranolaKey()
+    }
+
+    private static func fromVariable(_ environment: AppEnvironment) -> String? {
+        guard !environment.usesTestHome, let key = environment.variables["GRANOLA_API_KEY"], !key.isEmpty
+        else { return nil }
+        return key
     }
 }

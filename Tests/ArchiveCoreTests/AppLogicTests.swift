@@ -180,10 +180,16 @@ import Testing
 
     @Test func archiveLocationPrecedence() throws {
         let scratch = try Scratch()
-        let env = AppEnvironment(variables: ["MEETING_ARCHIVE_HOME": scratch.url.path, "MEETING_ARCHIVE_DB": "/data/explicit.db"])
+        let env = AppEnvironment(variables: ["MEETING_ARCHIVE_DB": "/data/explicit.db"])
         #expect(env.archiveOverride?.path == "/data/explicit.db")
-        let plain = AppEnvironment(variables: ["MEETING_ARCHIVE_HOME": scratch.url.path])
-        #expect(plain.archiveOverride == nil)
+        #expect(AppEnvironment(variables: [:]).archiveOverride == nil)
+        // A test home is a fence. A developer who exports MEETING_ARCHIVE_DB
+        // for the CLI must not have `make tour` sync its stand-in meetings
+        // into their real archive.
+        let fenced = AppEnvironment(variables: ["MEETING_ARCHIVE_HOME": scratch.url.path, "MEETING_ARCHIVE_DB": "/data/explicit.db"])
+        #expect(fenced.archiveOverride == nil)
+        #expect(AppSettings(defaults: UserDefaults(suiteName: "ma-tests-\(UUID().uuidString)")!).archiveURL(fenced).path
+                == scratch.url.appendingPathComponent("MeetingArchive/meetings.db").path)
     }
 
     @Test func environmentKeyWinsOverTheStore() throws {
@@ -192,9 +198,16 @@ import Testing
         #expect(try Credentials.granolaKey(env) == nil && !Credentials.hasGranolaKey(env))
         try Credentials.store(for: env).setGranolaKey("  grn_stored\n")
         #expect(try Credentials.granolaKey(env) == "grn_stored")        // trimmed
-        let withEnv = AppEnvironment(variables: ["MEETING_ARCHIVE_HOME": scratch.url.path, "GRANOLA_API_KEY": "grn_env"])
-        #expect(try Credentials.granolaKey(withEnv) == "grn_env")       // SPEC §7's order
+        // SPEC §7's order: the variable first. (It answers before the
+        // Keychain is consulted, so this never touches the real one.)
+        let withEnv = AppEnvironment(variables: ["GRANOLA_API_KEY": "grn_env"])
+        #expect(try Credentials.granolaKey(withEnv) == "grn_env" && Credentials.hasGranolaKey(withEnv))
+        // But never in a test home, where a real key exported in the
+        // developer's shell would be sent to the stand-in server.
+        let fenced = AppEnvironment(variables: ["MEETING_ARCHIVE_HOME": scratch.url.path, "GRANOLA_API_KEY": "grn_real"])
+        #expect(try Credentials.granolaKey(fenced) == "grn_stored")
         try Credentials.store(for: env).removeGranolaKey()
+        #expect(try Credentials.granolaKey(fenced) == nil && !Credentials.hasGranolaKey(fenced))
         #expect(!Credentials.hasGranolaKey(env))
     }
 }

@@ -25,6 +25,12 @@ final class SearchModel {
 
     var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    /// How many rows the list holds. Enough to scroll through without the
+    /// window building thousands of rows; the label above the list says when
+    /// there are more (`countLabel`), and searching reaches all of them.
+    static let listLimit = 200
+    static let searchLimit = 50
+
     func reload(_ store: ArchiveStore?, debounce: Bool = true) {
         pending?.cancel()
         let text = query.trimmingCharacters(in: .whitespaces)
@@ -35,12 +41,12 @@ final class SearchModel {
             var found: [Row] = []
             if text.isEmpty {
                 // No search: the most recent meetings.
-                found = ((try? await store.list(limit: 200)) ?? []).map(Self.row)
+                found = ((try? await store.list(limit: Self.listLimit)) ?? []).map(Self.row)
             } else if text.contains("@"), !text.contains(" ") {
                 // An email address finds every meeting with that person.
-                found = ((try? await store.list(attendee: text, limit: 200)) ?? []).map(Self.row)
+                found = ((try? await store.list(attendee: text, limit: Self.listLimit)) ?? []).map(Self.row)
             } else {
-                found = ((try? await store.search(text, limit: 50)) ?? []).map {
+                found = ((try? await store.search(text, limit: Self.searchLimit)) ?? []).map {
                     Row(id: $0.id, source: $0.source, title: $0.title, startUTC: $0.startUTC, excerpt: $0.excerpt)
                 }
             }
@@ -147,8 +153,7 @@ struct SearchView: View {
             .padding(.bottom, 12)
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SmallCaps(model.isSearching ? "\(model.rows.count) result\(model.rows.count == 1 ? "" : "s")"
-                          : "\(syncer.totalMeetings) meeting\(syncer.totalMeetings == 1 ? "" : "s")")
+                SmallCaps(countLabel)
                 Spacer()
                 // The archive's last half-year at a glance: how many meetings
                 // a week, with this week in red.
@@ -183,6 +188,13 @@ struct SearchView: View {
                                     .contentShape(Rectangle())
                                     .onTapGesture { selection = row.id }
                                     .id(row.id)
+                                    // A tap gesture on a stack is invisible
+                                    // to VoiceOver: no role, no action, and
+                                    // each line read as a separate fragment.
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel("\(row.title), \(Format.meetingDate(row.startUTC))")
+                                    .accessibilityAddTraits(row.id == selection ? [.isButton, .isSelected] : .isButton)
+                                    .accessibilityAction { selection = row.id }
                             }
                         }
                         .padding(.horizontal, 10)
@@ -194,6 +206,20 @@ struct SearchView: View {
                 }
             }
         }
+    }
+
+    /// What the list is showing, including when it isn't everything. The list
+    /// holds the newest 200 meetings, or the best 50 matches; unlabelled, an
+    /// archive of 3,000 looked as if it ended last spring.
+    private var countLabel: String {
+        if model.isSearching {
+            return model.rows.count >= SearchModel.searchLimit ? "Best \(SearchModel.searchLimit) matches"
+                : Format.count(model.rows.count, "result")
+        }
+        if syncer.totalMeetings > model.rows.count, model.rows.count >= SearchModel.listLimit {
+            return "Newest \(SearchModel.listLimit) of \(syncer.totalMeetings.formatted())"
+        }
+        return Format.count(syncer.totalMeetings, "meeting")
     }
 
     private func move(_ by: Int) -> KeyPress.Result {
@@ -343,7 +369,28 @@ private struct MeetingDetail: View {
                     .foregroundStyle(Brand.red)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 16) {
+            // One line when there is room; the actions drop to a line of
+            // their own when there isn't (a narrow window, or a note-taker
+            // with a long name), instead of being pushed out of sight.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 16) {
+                    sectionTabs
+                    Spacer()
+                    actions
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    sectionTabs
+                    HStack(alignment: .firstTextBaseline, spacing: 16) { actions }
+                }
+            }
+            .padding(.top, 10)
+        }
+        .padding(.horizontal, 28)
+        .padding(.top, 46)
+        .padding(.bottom, 14)
+    }
+
+    @ViewBuilder private var sectionTabs: some View {
                 if sections.count > 1 {
                     // Words, with a red rule under the one being read. A
                     // segmented control here would be the only blue on the page.
@@ -363,7 +410,9 @@ private struct MeetingDetail: View {
                     }
                     .fixedSize()
                 }
-                Spacer()
+    }
+
+    @ViewBuilder private var actions: some View {
                 if let url = meeting.url.flatMap(URL.init(string:)), url.scheme == "https" {
                     Button("Open in \(meeting.source.prefix(1).uppercased() + meeting.source.dropFirst())") {
                         NSWorkspace.shared.open(url)
@@ -384,12 +433,6 @@ private struct MeetingDetail: View {
                 Button("Export…") { export() }
                     .buttonStyle(QuietButtonStyle())
                     .help("Export as Markdown")
-            }
-            .padding(.top, 10)
-        }
-        .padding(.horizontal, 28)
-        .padding(.top, 46)
-        .padding(.bottom, 14)
     }
 
     private var facts: String {
@@ -523,7 +566,9 @@ enum MeetingText {
             }
             var dim = base
             dim[.font] = timeFont
-            dim[.foregroundColor] = NSColor.tertiaryLabelColor
+            // Secondary, not tertiary: tertiary is under 2:1 on paper, and a
+            // time is still something people look for.
+            dim[.foregroundColor] = NSColor.secondaryLabelColor
             var speaker = base
             speaker[.font] = speakerFont
             out.append(NSAttributedString(string: String(line[..<close.upperBound]), attributes: dim))

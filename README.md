@@ -11,6 +11,14 @@ What it must be is defined in the reference repository, not here:
 
 ![Setup](docs/screenshots/1-setup-welcome.png)
 
+## Which Macs
+
+- **macOS 14 Sonoma or later**, so the last three releases: 14, 15 Sequoia and 26 Tahoe.
+- **Apple silicon and Intel**, in one download.
+- **Checked on every change, not once.** Each push builds the app and runs all 165 tests on macOS 15 and on macOS 26, then builds the universal app as a release would and runs both its Apple silicon and its Intel half through a real session (`.github/workflows/ci.yml`).
+- **Not yet run on macOS 14.** It is the version the app is built for, and nothing in the code needs a later one, but GitHub has retired its macOS 14 machines and nobody has opened the app on one. Until someone has, "runs on 14" is a claim, not a result.
+- **Alongside the free command-line version.** The app and the [Python CLI](https://github.com/Alexkane/meeting-archive) read and write the same archive file at the same time. A test suite runs recorded sessions through both and requires their replies to match byte for byte, in a time zone far from UTC.
+
 ## Design
 
 The app is designed after Edward Tufte's books, and deliberately not like other AI apps: warm paper, black ink, serif text (New York, the system serif), notes in the margin, a word-sized sparkline, and one red used only where it means something (the current step, the newest point, a failure). There are no gradients, glows, shadowed cards or decorative icons. `Brand` and the comment above it in `Sources/MeetingArchive/Support.swift` are the whole system.
@@ -28,8 +36,8 @@ Setup is one landscape page per step, laid out like a Tufte handout: the thing t
 
 Two speed targets shape setup:
 
-- **A note-taker in under 30 seconds.** The key field has the cursor when the step opens, and a pasted key is checked at once with no button to press. What the app cannot shorten is the trip into Granola to create the key.
-- **An assistant in under 45 seconds.** For Claude's desktop app, one click writes its settings and one more restarts it. For Claude Code or any other assistant, one click copies a message ("Use this new tool: Meeting Archive…") that the user pastes to the assistant, which then adds the tool itself. Either way the page says "connected" only when that assistant has really opened a session with the helper, which it learns from the activity log below.
+- **A note-taker in under 30 seconds.** The key field has the cursor when the step opens, a pasted key is checked at once with no button to press, and the page turns by itself once Granola accepts it. A rejected key is cleared, so pasting again just works. What the app cannot shorten is the trip into Granola to create the key.
+- **An assistant in under 45 seconds.** For Claude's desktop app, one click writes its settings and restarts it (the button says "Connect and Restart Claude"). For Claude Code or any other assistant, one click copies a message ("Use this new tool: Meeting Archive…") that the user pastes to the assistant, which then adds the tool itself. Either way the page says "connected" only when that assistant has really opened a session with the helper, which it learns from the activity log below.
 - **ChatGPT is listed as not possible yet.** Its developer mode connects only to tools hosted on the internet, and local tools reach it only as plugins OpenAI approves, so there is no route that keeps the meetings on the Mac.
 
 `make mcpb` also packs the helper as `build/Meeting Archive.mcpb`, the file Claude's desktop app installs with a double-click. It follows the published format but has not been installed into a real Claude, so the app does not offer it yet.
@@ -40,15 +48,16 @@ Claude starts the helper itself, so searching works whether or not the app is op
 
 | | Memory | Processor |
 |---|---|---|
-| The app, idle in the menu bar | 16 MB | 0.03 s in two minutes |
+| The app, idle in the menu bar | 16 MB | 0.04 s in two minutes |
 | The helper, idle | about 3 MB | none: it sleeps until asked |
-| The helper, 700 tool calls | 7 MB peak | 5.3 s in all, under 8 ms a call |
-| A nightly backup | 23 MB peak | 5.8 s, once a night |
+| The helper, 700 tool calls | 7 MB peak | 5.6 s in all, 8 ms a call |
+| A nightly backup | 24 MB peak | 8.6 s, once a night (it now reads the compressed copy back and waits for the disk) |
 
 Two things the first measurement found, both fixed:
 
 - **A backup held the whole archive in memory** (288 MB for a 281 MB archive, every night). Two causes: file buffers that were never released during compression, and SQLite keeping up to 80 MB of the copy in memory before writing any of it. It now peaks near 23 MB whatever the archive's size, and a test fails if it ever grows with the archive again.
 - **Sync-on-read could hold a question up for seconds** (7.4 s with 28 changed notes, because requests are spaced a quarter-second apart; 24 s once behind a Keychain prompt). A tool call now waits at most 2.5 s; after that it is answered from the archive and the refresh finishes behind it.
+- **That Keychain prompt named a program nobody has heard of.** macOS lets only the program that saved a key read it unasked, and the helper Claude starts (`meeting-archive-mcp`) is not the app. So the helper no longer reads the key at all: it asks the running app to sync (`AppRefresher`, a notification on this Mac) and answers from the archive. Run with real processes in a throwaway home: the app synced on request and the helper answered in 2.7 s. Only when the app is closed does the helper sync by itself, and that is the one case where macOS may still ask.
 
 What keeps it running without the user thinking about it:
 
@@ -62,8 +71,9 @@ What keeps it running without the user thinking about it:
 What the app says about privacy is written from what the code does:
 
 - The only network client in the app is `GranolaClient`, and it only sends GET requests. There is no account, no analytics, no update check and no crash reporting, and licence keys are verified offline.
-- A new archive, every backup and the activity log are created readable by their owner only (mode 600). An archive that already exists keeps the permissions it has.
-- Two things do put meeting text somewhere else, and the app says so in place instead of claiming otherwise: a backup folder inside a synced drive (setup and Settings name the service, e.g. "Google Drive syncs this folder, so Google Drive will hold a copy too"), and an assistant, which receives whatever it reads. **Settings → Privacy** lists all of it for this Mac as it is set up.
+- A new archive, every backup, every working copy made along the way, the safety copy a restore makes and the activity log are created readable by their owner only (mode 600). An archive that already exists keeps the permissions it has. Claude's settings file keeps whatever permissions it had when the app adds its entry.
+- Three things do put meeting text somewhere else, and the app says so in place instead of claiming otherwise: a backup folder inside a synced drive (setup and Settings name the service, e.g. "Google Drive syncs this folder, so Google Drive will hold a copy too", and the button reads "Back Up to Google Drive"); an archive kept in a synced folder (named the same way where the folder is chosen); and an assistant, which receives whatever it reads and sends it to its maker as part of the conversation. **Settings → Privacy** lists all of it for this Mac as it is set up, from Claude's settings and from the record of which assistants have actually asked.
+- An assistant is told when the archive is behind (SPEC §8.2): a note beside its results says a note-taker hasn't synced since a date, or that the last check failed. Without it a stale archive answers "no meetings" as confidently as a current one.
 
 The helper keeps a log of every interaction an assistant has with it: when, which client, what it searched, listed or read, and how much came back; never the content. It is JSON Lines at `~/Library/Application Support/Meeting Archive/assistant-activity.jsonl` (SPEC §8.1), the same file the Python CLI's server writes since 0.6.0, so **Settings → Assistant** shows what an assistant asked whichever of the two served it. A conformance test runs every recorded session through both servers and requires the two logs to match line for line. It is a file of its own and not a table in the archive, because the archive's schema is shared with the CLI and the helper opens the archive read-only. A helper run with an explicit `--db` (a script, or these tests) writes no log.
 
@@ -72,7 +82,7 @@ The helper keeps a log of every interaction an assistant has with it: when, whic
 Needs Xcode 16 or later (Swift 6) and, for the conformance tests, a checkout of the reference repository beside this one (`../meeting-archive`, or set `MEETING_ARCHIVE_REFERENCE`) with Python 3.10+.
 
 ```sh
-make test      # 119 tests: unit + conformance against the Python reference
+make test      # 165 tests: unit + conformance against the Python reference
 make app       # build/Meeting Archive.app (ad-hoc signed)
 make preview   # open the real app at first-run setup, in a throwaway home (preview-dark for dark mode)
 make tour      # drive the real setup flow in a throwaway home; pictures in build/tour
@@ -120,7 +130,7 @@ If the reference repository is missing the conformance tests **fail** rather tha
 
 ## Where the helper differs from the Python server, on purpose
 
-Found while matching it reply for reply. Each is outside what SPEC.md defines, and is worth settling in SPEC.md:
+Found while matching it reply for reply. Each is outside what SPEC.md defines:
 
 | Input | Python server | This helper |
 |---|---|---|
@@ -129,10 +139,19 @@ Found while matching it reply for reply. Each is outside what SPEC.md defines, a
 | `limit: null` | protocol error `-32603` | the default |
 | Provider failing during sync-on-read | six tries, up to 63 s before answering | two tries, about a second |
 | Sync-on-read taking a long time (many changed notes) | the tool call waits for all of it | waits 2.5 s, then answers from the archive while the sync finishes |
+| Who syncs on read | the server itself | the app, when it is running (see [Left running](#left-running)) |
 
-The helper also keeps an activity log, makes new archives, backups and that log readable by their owner only, and may reopen the app; none of that is in the reference.
+The helper may also reopen the app; that is not in the reference.
 
-The store also differs in two ways that don't change the file: a sync fetches from the provider *before* opening its transaction (the reference holds the write lock across every network request), and the schema script runs only on a new file rather than on every open.
+Several differences found in review were settled in SPEC.md instead, and both implementations now do the same thing, held there by the conformance sessions: date ranges are days where the user is, not UTC days; a date that isn't one, or a negative transcript offset, is an error and not an empty answer; one unreadable note is skipped rather than failing every later sync; a sync fetches before it opens its transaction; the schema is applied once, in one transaction; and an update never clears a meeting's "incomplete" flag.
+
+## Restoring a backup
+
+Settings → Backups → Restore from a Backup. What it guarantees, each of which the first version got wrong and a test now holds:
+
+- **Only a real backup is accepted.** The file must be a sound Meeting Archive database; an empty database, another program's file or a cut-off download is refused and nothing changes. A backup with no meetings never replaces an archive that has some.
+- **The current archive is kept**, beside the archive, as `meetings-before-restore-….db`. It is copied while the archive is locked against every other program, so nothing can land between the copy and the restore, and it is a plain copy, so it works on a damaged archive too (the commonest reason to restore).
+- **Other programs carry on.** The content is replaced inside the same file. The first version swapped the file itself; Claude's helper and the CLI, which had the old one open, then went on writing to a file that no longer had a name, and what they archived was lost without an error.
 
 ## Free trial and licences
 
@@ -152,12 +171,20 @@ The key built in is the production key; its private half (`license-private-key.t
 
 ## Not done
 
-- **A real release.** `make release` builds, signs, notarizes and packages a universal disk image, and has been rehearsed end to end with `DRY_RUN=1` (both architectures run, the image mounts, the signature verifies). The parts that need Apple, the Developer ID signature and notarization, have not run: see [docs/RELEASE.md](docs/RELEASE.md) for what they need.
-- **A store.** There is nowhere to buy a licence yet.
-- **Hand-run failure drills** (§8.5) against real Granola, real Google Drive and real Claude. The equivalents were run against stand-ins.
-- **Reopening the app from the helper, and the login item.** Both are refused in a test home, so the decision is tested (`KeepingTheAppRunning`) but the `open` and the registration with macOS have not been run.
-- **The first full sync's memory.** A sync fetches every changed meeting before it writes (SPEC: one transaction per run), so connecting a note-taker with years of history holds that history in memory once. Not measured.
-- **The Restart Claude button against a real Claude.** In a test home the app refuses to touch other apps, so the button's code path (quit, wait, reopen) has not been run. Everything after it, Claude's handshake turning the page to "connected", was run with a stand-in client.
+- **A release of this code.** `make release` builds, signs, notarizes and packages a universal disk image, and on 2026-11-29 produced a notarized 1.0.0 that passes Gatekeeper. That build predates the review fixes described above, so it must be made again before anything is published. See [docs/RELEASE.md](docs/RELEASE.md).
+- **A store.** There is nowhere to buy a licence yet (`Licensing.purchaseURL` is nil).
+- **A week of real use.** Everything was run against stand-ins: a pretend Granola, a throwaway home, a scripted client in place of Claude. The app has not yet done its job on real accounts for real days.
+- **macOS 14.** See [Which Macs](#which-macs).
+- **Things only a real Mac session can show.** Each has its decision tested, and none has been run for real, because a test must not log the developer out, quit their Claude or register a login item:
+  - Logging out, restarting and shutting down with the app open (it must not stop to ask about quitting).
+  - "Connect and Restart Claude" against a real Claude. If Claude won't quit, the page now says so instead of waiting.
+  - The login item, and the helper reopening the app after a crash.
+  - A scheduled backup into a Google Drive, Dropbox or iCloud folder with the app in the background: macOS may ask for permission to that folder, or refuse it, and a menu-bar app's prompt is easy to miss.
+  - A locked login keychain. Keychain calls are now made off the main thread so the menu can't freeze behind an "unlock" dialog, which has not been seen happening.
+- **A key shared with the command-line version.** macOS lets only the program that saved a key read it unasked. A key the app saves can't be used by the CLI's unattended nightly job; a key the CLI saved works in the app after one "Always Allow". Both READMEs now say so; nothing makes it seamless.
+- **A first sync that can pick up where it stopped.** A sync fetches every changed meeting, then writes them in one step (SPEC §5.1). A dropped connection is now retried rather than fatal, and one unreadable note is skipped, but a first sync of years of history that is interrupted for longer (the lid closed for an hour) still starts again, and it holds that history in memory while it runs. Not measured.
+- **A shorter transcript replacing a longer one.** If a provider later serves less of a meeting than it did (a plan change), the update overwrites what was archived. Keeping the longer text is a change to the shared rules that hasn't been decided.
+- **The trial clock.** It never runs backwards, which stops a trial being extended by setting the date back. The other side of that: a Mac whose clock was once far in the future has used its trial up.
 - **Encrypted backups.** A backup is a plain gzip of the archive. In a synced folder that is readable by the sync service; the app says so, but does not yet offer to encrypt.
 - **`MACOS_APP.md` is behind.** The brief in the reference repository still describes the earlier six-step setup and look.
 - **Granola without an API key.** Keys need Granola's Business or Enterprise plan; anyone else cannot connect, and the app can only say so.

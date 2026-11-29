@@ -7,7 +7,7 @@ public enum LiveSourceError: Error, LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .noGranolaKey:
-            return "no Granola API key: connect Granola in Meeting Archive, or set GRANOLA_API_KEY"
+            return "no Granola API key: connect Granola in Meeting Archive"
         case .unknown(let name):
             return "no live source named '\(name)' (refreshable: granola)"
         }

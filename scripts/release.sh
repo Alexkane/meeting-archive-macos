@@ -41,7 +41,13 @@ grep -q 'static let purchaseURL: URL? = nil' Sources/ArchiveCore/License.swift \
 if [ "$DRY_RUN" = 1 ]; then
     IDENTITY="-"
 else
-    IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)}"
+    # `|| true`: under `set -e` with pipefail, a failing `security` (an ssh
+    # session with no keychain) or a grep that matches nothing would end the
+    # script right here, before `refuse` could say why. The certificate is
+    # taken by its hash, not its name: during a renewal two valid ones share
+    # the name, and codesign refuses a name that is ambiguous.
+    FOUND="$(security find-identity -v -p codesigning 2>/dev/null | grep 'Developer ID Application: ' | head -1 || true)"
+    IDENTITY="${SIGN_IDENTITY:-$(printf '%s' "$FOUND" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) .*/\1/p')}"
     [ -n "$IDENTITY" ] || refuse "no Developer ID Application certificate on this Mac. Create one in Xcode: Settings > Accounts > Manage Certificates > + > Developer ID Application."
     xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
         || refuse "no working notarization credentials saved as '$NOTARY_PROFILE'. docs/RELEASE.md, step 2, says how to save them with an App Store Connect API key."

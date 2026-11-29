@@ -31,21 +31,22 @@ enum Brand {
     /// A shade darker, for the list beside the reading pane.
     static let paperShade = dynamic(light: (0.965, 0.961, 0.925), dark: (0.118, 0.115, 0.106))
     static let ink = dynamic(light: (0.067, 0.067, 0.067), dark: (0.878, 0.870, 0.840))
-    /// Secondary text: ink, thinned. 0.62 keeps 12 pt text above 4.5:1 on paper.
-    static let faded = ink.opacity(0.62)
-    static let rule = ink.opacity(0.16)
+    /// Secondary text: ink, thinned. 0.62 keeps 12 pt text above 4.5:1 on
+    /// paper. With "Increase contrast" on in Accessibility it is thinned much
+    /// less, and hairlines are drawn firmly: that setting is someone saying
+    /// grey-on-cream is hard for them to read.
+    static var faded: Color { ink.opacity(moreContrast ? 0.88 : 0.62) }
+    static var rule: Color { ink.opacity(moreContrast ? 0.5 : 0.16) }
+    private static var moreContrast: Bool { NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast }
     /// The one colour. Marks the current step, the newest point of a sparkline
     /// and a failure: places where the eye should land first.
     static let red = dynamic(light: (0.63, 0.07, 0.07), dark: (0.90, 0.38, 0.33))
 }
 
 extension Font {
-    /// New York, the system's serif. Text styles, not fixed sizes, so the
-    /// reader's text-size setting is respected.
-    static func serif(_ style: Font.TextStyle, _ weight: Font.Weight = .regular) -> Font {
-        .system(style, design: .serif).weight(weight)
-    }
-
+    /// New York, the system's serif, at a fixed size. Fixed, because the
+    /// setup page is a composed page (a column and a margin in a window that
+    /// doesn't resize), and macOS has no system-wide text size for it to follow.
     static func serif(size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .serif)
     }
@@ -150,7 +151,9 @@ struct QuietButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.serif(size: size))
-            .underline(true, color: Brand.ink.opacity(0.35))
+            // 0.6: the underline is what says "this is a link" (there is no
+            // blue), so it has to be visible in its own right.
+            .underline(true, color: Brand.ink.opacity(0.6))
             .foregroundStyle(Brand.ink.opacity(isEnabled ? (configuration.isPressed ? 0.5 : 0.85) : 0.35))
             .contentShape(Rectangle())
     }
@@ -198,6 +201,19 @@ enum Format {
         if seconds < 86_400 { return "\(Int(seconds / 3600)) hr ago" }
         if seconds < 6 * 86_400 { return weekday(date) }
         return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    /// "1 meeting", "2,941 meetings": the number grouped, the noun agreeing.
+    static func count(_ n: Int, _ noun: String) -> String {
+        "\(n.formatted()) \(noun)\(n == 1 ? "" : "s")"
+    }
+
+    /// For "hasn't synced since …": "Monday" within the week, then "Nov 8".
+    /// A bare weekday stops meaning anything once there has been another one.
+    static func since(_ date: Date, now: Date = Date()) -> String {
+        now.timeIntervalSince(date) < 6 * 86_400
+            ? date.formatted(.dateTime.weekday(.wide))
+            : date.formatted(.dateTime.month(.abbreviated).day())
     }
 
     static func weekday(_ date: Date) -> String {
@@ -428,7 +444,7 @@ final class WindowManager {
             window.title = "Meetings"
             window.titlebarAppearsTransparent = true
             window.titleVisibility = .hidden
-            window.minSize = NSSize(width: 760, height: 460)
+            window.minSize = NSSize(width: 780, height: 460)
             window.isReleasedWhenClosed = false
             window.contentView = NSHostingView(rootView: SearchView().environment(Syncer.shared))
             window.center()

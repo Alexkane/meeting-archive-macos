@@ -113,7 +113,10 @@ struct OnboardingView: View {
         .task(id: archiveFolder) {
             found = await syncer.peek(at: archiveFolder.appendingPathComponent("meetings.db"))
         }
-        .task(id: claudeConnectedAt) { await watchForClaude() }
+        // Keyed on both moments. Keyed only on the first, a watcher that had
+        // run its five minutes was not there when Restart was pressed later,
+        // and the "waiting" spinner then turned for ever.
+        .task(id: [claudeConnectedAt, restartPressedAt]) { await watchForClaude() }
         .task(id: step) { await watchForOtherAssistants() }
         .onChange(of: step) { keyFocused = step == .granola }
         .onAppear { keyFocused = step == .granola }
@@ -144,7 +147,9 @@ struct OnboardingView: View {
         case .granola:
             return "Paste an API key, and your meetings start copying into your archive."
         case .claude:
-            return "Let Claude search your meetings and read what was said. One button, then one restart."
+            return syncer.canDriveOtherApps
+                ? "Let Claude search your meetings and read what was said. One click does it."
+                : "Let Claude search your meetings and read what was said. One button, then one restart."
         case .backups:
             return "A checked copy of your archive, saved every night in a folder you choose."
         case .done:
@@ -169,13 +174,25 @@ struct OnboardingView: View {
                 MarginNote("Where it's kept", Format.path(archiveFolder.appendingPathComponent("meetings.db").path))
                 if let found { Text(foundText(found)).font(.serif(size: 12)).foregroundStyle(Brand.ink.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true) }
-                Button("Choose another folder…") {
-                    if let folder = Panels.chooseFolder(prompt: "Use This Folder",
-                                                        message: "Choose where to keep your archive.") {
-                        archiveFolder = folder
-                    }
+                // "It stays here" is only true of a folder nothing syncs. If
+                // the one chosen is inside a cloud drive, say who else gets it.
+                if let service = CloudService.name(forPath: archiveFolder.path) {
+                    Text("\(service) syncs this folder, so \(service) will hold a copy of your archive too.")
+                        .font(.serif(size: 12)).foregroundStyle(Brand.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .buttonStyle(QuietButtonStyle(size: 12))
+                // Only before the archive is in use. Changed after Begin, the
+                // meetings already copied would be left behind in the first
+                // folder; moving it later is in Settings → General, which copies.
+                if furthest == .welcome {
+                    Button("Choose another folder…") {
+                        if let folder = Panels.chooseFolder(prompt: "Use This Folder",
+                                                            message: "Choose where to keep your archive.") {
+                            archiveFolder = folder
+                        }
+                    }
+                    .buttonStyle(QuietButtonStyle(size: 12))
+                }
             }
             MarginNote("Setup", "About a minute. Every step can be skipped, and changed later in Settings.")
         case .granola:
@@ -183,13 +200,13 @@ struct OnboardingView: View {
             MarginNote("What is fetched", "Your notes, summaries and transcripts, downloaded over an encrypted connection. Nothing is uploaded.")
             MarginNote("Plans", "Granola issues API keys on its Business and Enterprise plans.")
         case .claude:
-            MarginNote("What an assistant sees", "Only what it asks for: a search, a list, or one meeting at a time. What it reads becomes part of your conversation with it, like anything you type.")
+            MarginNote("What an assistant sees", "Only what it asks for: a search, a list, or one meeting at a time. What it reads becomes part of your conversation, so it goes to the assistant's maker (Anthropic, for Claude), like anything you type.")
             MarginNote("Read-only", "It can never change or delete a meeting.")
             MarginNote("A record", "Every request is written down on this Mac. Settings → Assistant shows the list.")
         case .backups:
             MarginNote("Where copies go", "Only into the folder you pick. If a cloud drive syncs that folder, that service holds a copy too.")
             MarginNote("How many", "Seven daily, four weekly and twelve monthly copies are kept; older ones are removed.")
-            MarginNote("Checked", "Each copy is opened and verified before it replaces the last.")
+            MarginNote("Checked", "Each copy is opened and verified before it is kept.")
         case .done:
             if case .trial(let days) = syncer.entitlement {
                 MarginNote("Free for \(days) days", "After that a licence keeps new meetings and backups coming. Your archive stays yours to search, read and export either way.")
@@ -204,7 +221,7 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 13) {
             promise("It stays here.", "One file on this Mac. There is no account to create and no Meeting Archive server.")
             promise("Nothing is uploaded.", "The only connection the app makes is to your note-taker, to download your own meetings.")
-            promise("You decide who else sees it.", "Backups go where you choose, and your assistant reads a meeting only when you ask it something.")
+            promise("You decide who else sees it.", "Backups go only where you choose. An assistant reads your meetings only once you connect it, and what it reads goes to its maker as part of your conversation.")
             if let archiveProblem { ResultLine(ok: false, text: archiveProblem) }
         }
     }
@@ -236,7 +253,7 @@ struct OnboardingView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         // Said before it happens (MACOS_APP §7): the dialog is
                         // macOS's, and unexplained it looks alarming.
-                        Text("A Granola key is already saved on this Mac. macOS will ask once whether Meeting Archive may use it; choose Always Allow.")
+                        Text("A Granola key is already saved on this Mac. If macOS asks whether Meeting Archive may use it, choose Always Allow.")
                             .font(.serif(size: 13))
                             .lineSpacing(3)
                             .foregroundStyle(Brand.ink)
@@ -324,8 +341,12 @@ struct OnboardingView: View {
 
     private var granolaCountText: String {
         let count = syncer.sources.first { $0.source == "granola" }?.meetings ?? 0
+        // Not "being copied in now" once the first copy has stopped on an error.
+        if !syncer.isSyncing, count == 0, let problem = syncer.lastSyncError ?? syncer.granolaKeyProblem {
+            return "Connected, but the first copy didn't finish. \(problem)"
+        }
         if syncer.isSyncing || count == 0 { return "Connected. Your meetings are being copied in now; there's no need to wait." }
-        return "Connected. \(count) meeting\(count == 1 ? "" : "s") copied so far."
+        return "Connected. \(Format.count(count, "meeting")) copied so far."
     }
 
     private func connect(saved: Bool) {
@@ -336,9 +357,19 @@ struct OnboardingView: View {
             let result = saved ? await syncer.adoptExistingKey() : await syncer.connectGranola(key: key)
             checkingKey = false
             keyResult = result
+            // Cleared either way: a secret has no business staying in view
+            // state, and a rejected key left in the field made the next paste
+            // land on the END of it, which was rejected too, and so on. With
+            // the field empty and the cursor in it, pasting again just works.
+            key = ""
             if result == .ok {
                 granolaDone = true
-                key = ""   // don't keep the secret in view state
+                // The page has done its job; don't make them find Continue.
+                // A beat first, so "Connected" is seen.
+                try? await Task.sleep(nanoseconds: 1_100_000_000)
+                if step == .granola { advance() }
+            } else {
+                keyFocused = true
             }
         }
     }
@@ -352,10 +383,11 @@ struct OnboardingView: View {
                 let result = try await syncer.importJamie(url) { done, total in
                     Task { @MainActor in importProgress = (done, total) }
                 }
-                importResult = "\(result.seen) meeting\(result.seen == 1 ? "" : "s") from Jamie are in your archive"
-                    + (result.unchanged > 0 ? " (\(result.unchanged) were already there)." : ".")
+                importResult = "\(Format.count(result.seen, "meeting")) from Jamie \(result.seen == 1 ? "is" : "are") in your archive"
+                    + (result.unchanged > 0 ? " (\(result.unchanged) already there)." : ".")
+                    + (result.skipped.isEmpty ? "" : " \(Format.count(result.skipped.count, "row")) couldn't be read and \(result.skipped.count == 1 ? "was" : "were") left out.")
             } catch {
-                importProblem = errorText(error)
+                importProblem = "That file couldn't be imported. \(errorText(error))"
             }
             importProgress = nil
         }
@@ -386,7 +418,9 @@ struct OnboardingView: View {
                     paragraph("Claude isn't installed on this Mac. You can connect it at any time in Settings → Assistant.")
                 }
             case .offer:
-                paragraph("One click adds Meeting Archive to Claude's settings. Nothing else in them is changed, and a copy of the file is kept first.")
+                paragraph(syncer.canDriveOtherApps
+                    ? "One click adds Meeting Archive to Claude's settings and \(syncer.claudeRunning ? "restarts" : "opens") Claude, which is when it takes effect. Nothing else in the settings is changed, and a copy of the file is kept first."
+                    : "One click adds Meeting Archive to Claude's settings. Nothing else in them is changed, and a copy of the file is kept first.")
                 if case .otherCommand = syncer.claudeStatus {
                     paragraph("Claude currently uses the command-line version. Connecting switches it to this app; both read the same archive.")
                 }
@@ -430,13 +464,24 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: 7) {
             Rectangle().fill(Brand.rule).frame(height: 0.5).padding(.bottom, 3)
             SmallCaps("Using something else?")
-            assistantRow("Claude Code", connected: connectedClients.contains { $0.contains("code") }) {
-                Button("Copy a message to paste into it") { copyAgentMessage("Claude Code") }
-                    .buttonStyle(QuietButtonStyle())
-            }
-            assistantRow("Another assistant", connected: false) {
-                Button("Copy a message to paste into it") { copyAgentMessage("your assistant") }
-                    .buttonStyle(QuietButtonStyle())
+            if syncer.isTranslocated {
+                // The message names where this app is, and from Downloads or a
+                // disk image that place is temporary: the assistant would be
+                // given a path that stops existing.
+                Text("Move Meeting Archive into your Applications folder first, then open it from there.")
+                    .font(.serif(size: 13)).foregroundStyle(Brand.faded)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                assistantRow("Claude Code", connected: connectedClients.contains { AssistantSetup.isClaudeCode($0) }) {
+                    Button("Copy a message to paste into it") { copyAgentMessage("Claude Code") }
+                        .buttonStyle(QuietButtonStyle())
+                }
+                assistantRow("Another assistant", connected: connectedClients.contains {
+                    !AssistantSetup.isClaudeCode($0) && !AssistantSetup.isClaudeDesktop($0)
+                }) {
+                    Button("Copy a message to paste into it") { copyAgentMessage("your assistant") }
+                        .buttonStyle(QuietButtonStyle())
+                }
             }
             assistantRow("ChatGPT", connected: false) {
                 Text("Not possible yet. It only connects to tools on the internet, and your meetings stay on this Mac.")
@@ -531,7 +576,11 @@ struct OnboardingView: View {
                     ResultLine(ok: true, text: "First backup done"
                                + (syncer.lastBackupSize.map { ", \(Format.bytes($0))" } ?? "") + ". It has been checked and can be restored.")
                 }
-            } else if backupTarget != nil || detected != nil {
+            }
+            // Also after a failed first backup: that is exactly when another
+            // folder is wanted, and it was the one time the link went away.
+            if backupTarget != nil || detected != nil,
+               !backupStarted || (!syncer.isBackingUp && syncer.backupError != nil) {
                 Button("Choose another folder…") { chooseBackupFolder() }
                     .buttonStyle(QuietButtonStyle())
             }
@@ -570,11 +619,12 @@ struct OnboardingView: View {
             paragraph(syncer.granolaConnected ? "It checks for new meetings every hour, and whenever Claude asks."
                       : "Connect a note-taker in Settings and it will check for new meetings every hour.")
             paragraph(syncer.backupFolder == nil ? "Backups are off. Turn them on in Settings whenever you like."
+                      : syncer.backupError != nil ? "The first backup didn't work. Settings → Backups says why; it will try again tonight."
                       : "It backs up every night.")
-            paragraph("It opens when you log in, and stays quiet unless something needs you.")
+            paragraph("It will open when you log in, and stays quiet unless something needs you.")
             if syncer.totalMeetings > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("\(syncer.totalMeetings) meeting\(syncer.totalMeetings == 1 ? "" : "s") archived")
+                    Text("\(Format.count(syncer.totalMeetings, "meeting")) archived")
                         .font(.serif(size: 14, .semibold)).foregroundStyle(Brand.ink)
                     if syncer.weeklyMeetings.contains(where: { $0 > 0 }) {
                         Sparkline(values: syncer.weeklyMeetings)
@@ -602,7 +652,9 @@ struct OnboardingView: View {
             // Page numbers rather than dots: they say how many are left.
             HStack(alignment: .firstTextBaseline, spacing: 11) {
                 ForEach(Step.allCases, id: \.self) { s in
-                    Button("\(s.rawValue + 1)") { step = s }
+                    // Checked here as well as by allowsHitTesting below, which
+                    // stops the mouse but not VoiceOver or Full Keyboard Access.
+                    Button("\(s.rawValue + 1)") { if s.rawValue <= furthest.rawValue { step = s } }
                         .buttonStyle(.plain)
                         .font(.serif(size: 12.5, s == step ? .semibold : .regular))
                         .foregroundStyle(s == step ? Brand.red : Brand.ink.opacity(s.rawValue <= furthest.rawValue ? 0.6 : 0.28))
@@ -653,9 +705,16 @@ struct OnboardingView: View {
         switch step {
         case .granola: return usesSavedKey ? "Use Saved Key" : "Connect"
         case .claude:
-            if claudePhase == .offer { return "Connect Claude" }
+            if claudePhase == .offer {
+                guard syncer.canDriveOtherApps else { return "Connect Claude" }
+                return syncer.claudeRunning ? "Connect and Restart Claude" : "Connect and Open Claude"
+            }
             return syncer.claudeRunning ? "Restart Claude" : "Open Claude"
-        case .backups: return (backupTarget ?? detected) == nil ? "Choose Folder…" : "Back Up Here"
+        case .backups:
+            guard let target = backupTarget ?? detected else { return "Choose Folder…" }
+            // Named, because Return on this page sends a copy of every
+            // transcript to that company's servers.
+            return CloudService.name(forPath: target.url.path).map { "Back Up to \($0)" } ?? "Back Up Here"
         default: return "Continue"
         }
     }
@@ -699,10 +758,21 @@ struct OnboardingView: View {
                     claudeProblem = nil
                 } catch {
                     claudeProblem = errorText(error)
+                    return
                 }
-            } else {
-                restartPressedAt = Date()
-                Task { await syncer.restartClaude() }
+                // One click, not two: the settings only take effect when
+                // Claude starts, and the button said it would restart it.
+                guard syncer.canDriveOtherApps else { return }
+            }
+            restartPressedAt = Date()
+            Task {
+                if await !syncer.restartClaude() {
+                    // Claude has a question of its own up, or wouldn't quit.
+                    // Back to "needs a restart", with the reason, instead of
+                    // waiting for a connection that can't come.
+                    restartPressedAt = nil
+                    claudeProblem = "Claude didn't restart. Quit Claude and open it again to finish."
+                }
             }
         case .backups:
             startBackup()

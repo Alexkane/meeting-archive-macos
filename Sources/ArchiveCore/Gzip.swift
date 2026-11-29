@@ -85,7 +85,10 @@ enum Gzip {
     static func compress(_ source: URL, to target: URL) throws {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
-        guard FileManager.default.createFile(atPath: target.path, contents: nil),
+        // Created owner-only: a snapshot holds every transcript, and a file made
+        // 0644 would be readable by other accounts for as long as it takes to
+        // write, even if it is narrowed afterwards.
+        guard FileManager.default.createFile(atPath: target.path, contents: nil, attributes: Self.ownerOnly),
               let out = FileHandle(forWritingAtPath: target.path)
         else { throw Failure(reason: "couldn't create \(target.lastPathComponent)") }
         defer { try? out.close() }
@@ -119,16 +122,54 @@ enum Gzip {
             trailer.append(contentsOf: (0..<4).map { UInt8(truncatingIfNeeded: value >> (8 * UInt32($0))) })
         }
         try out.write(contentsOf: trailer)
+        // Onto the disk before anything is pruned on the strength of it.
+        try out.synchronize()
     }
+
+    static var ownerOnly: [FileAttributeKey: Any] { [.posixPermissions: 0o600] }
 
     /// Unpack a gzip file. A file that isn't gzip (a plain `.db` snapshot) is
     /// copied as is, so restore takes either kind of snapshot.
     static func decompress(_ source: URL, to target: URL) throws {
+        try? FileManager.default.removeItem(at: target)
+        guard FileManager.default.createFile(atPath: target.path, contents: nil, attributes: ownerOnly),
+              let out = FileHandle(forWritingAtPath: target.path)
+        else { throw Failure(reason: "couldn't write next to the archive") }
+        defer { try? out.close() }
+        if try !decode(source, into: out) {
+            // Not gzip: copied through the same owner-only file, in pieces, so
+            // a plain snapshot neither loads whole into memory nor lands 0644.
+            let input = try FileHandle(forReadingFrom: source)
+            defer { try? input.close() }
+            var more = true
+            while more {
+                try autoreleasepool {
+                    let data = try input.read(upToCount: 1 << 20) ?? Data()
+                    more = !data.isEmpty
+                    try out.write(contentsOf: data)
+                }
+            }
+        }
+        try out.synchronize()
+    }
+
+    /// Read a gzip file through to its end and check its CRC-32 and length,
+    /// writing nothing. Run on a finished snapshot before older ones are
+    /// pruned: the copy that was checked as a database is the uncompressed
+    /// one, and a compressor that went wrong (a full disk mid-write is the
+    /// likely way) would otherwise leave a broken file as the newest backup.
+    static func verify(_ source: URL) throws {
+        guard try decode(source, into: nil) else {
+            throw Failure(reason: "\(source.lastPathComponent) is not a gzip file")
+        }
+    }
+
+    /// Decode `source` into `out` (or nowhere), checking the trailer. Returns
+    /// false, having written nothing, when `source` isn't gzip at all.
+    private static func decode(_ source: URL, into out: FileHandle?) throws -> Bool {
         let data = try Data(contentsOf: source, options: .mappedIfSafe)
         guard data.count >= 18, data[data.startIndex] == 0x1F, data[data.startIndex + 1] == 0x8B else {
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.copyItem(at: source, to: target)
-            return
+            return false
         }
         let bytes = [UInt8](data.prefix(min(data.count, 1 << 16)))   // the header is tiny; only it is copied
         guard bytes[2] == 8 else { throw Failure(reason: "\(source.lastPathComponent) uses an unknown compression method") }
@@ -146,11 +187,6 @@ enum Gzip {
         if flags & 0x02 != 0 { i += 2 }              // FHCRC
         guard i <= bytes.count, data.count >= i + 8 else { throw bad() }
 
-        guard FileManager.default.createFile(atPath: target.path, contents: nil),
-              let out = FileHandle(forWritingAtPath: target.path)
-        else { throw Failure(reason: "couldn't write next to the archive") }
-        defer { try? out.close() }
-
         let stream = try Stream(COMPRESSION_STREAM_DECODE)
         var crc = CRC32()
         var size: UInt32 = 0
@@ -163,7 +199,7 @@ enum Gzip {
                     try autoreleasepool {
                         piece.withUnsafeBytes { crc.update($0) }
                         size &+= UInt32(truncatingIfNeeded: piece.count)
-                        try out.write(contentsOf: piece)
+                        try out?.write(contentsOf: piece)
                     }
                 }
             }
@@ -176,5 +212,6 @@ enum Gzip {
         let trailer = [UInt8](data.suffix(8))
         func le(_ at: Int) -> UInt32 { (0..<4).reduce(UInt32(0)) { $0 | UInt32(trailer[at + $1]) << (8 * UInt32($1)) } }
         guard le(0) == crc.value, le(4) == size else { throw bad() }
+        return true
     }
 }

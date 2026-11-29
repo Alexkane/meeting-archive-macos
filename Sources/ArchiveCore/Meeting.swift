@@ -68,7 +68,40 @@ public struct SyncResult: Sendable, Equatable {
     public var inserted = 0
     public var updated = 0
     public var unchanged = 0
+    /// Records that could not be fetched, translated or stored. The rest of
+    /// the run is kept (SPEC §5.1).
+    public var skipped: [SkippedRecord] = []
     public init() {}
+}
+
+/// One record a sync left out, and why.
+public struct SkippedRecord: Sendable, Equatable {
+    public let id: String
+    public let why: String
+
+    public init(id: String, why: String) {
+        self.id = id
+        self.why = why
+    }
+
+    /// The part of `sync_runs.detail` that names skipped records (SPEC §5.1):
+    /// `skipped 2: id (why); id (why)`, the first ten of them.
+    public static func note(_ skipped: [SkippedRecord]) -> String {
+        guard !skipped.isEmpty else { return "" }
+        let shown = skipped.prefix(10).map { "\($0.id) (\($0.why))" }.joined(separator: "; ")
+        return "skipped \(skipped.count): \(shown)" + (skipped.count > 10 ? "; and \(skipped.count - 10) more" : "")
+    }
+}
+
+/// What a source returned: the meetings, and the records it had to leave out.
+public struct Fetched: Sendable {
+    public var meetings: [Meeting]
+    public var skipped: [SkippedRecord]
+
+    public init(meetings: [Meeting], skipped: [SkippedRecord] = []) {
+        self.meetings = meetings
+        self.skipped = skipped
+    }
 }
 
 /// A stored meeting, as read back from the archive.

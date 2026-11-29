@@ -105,6 +105,7 @@ public actor GranolaClient {
         guard let url = URL(string: baseURL + path + (query.isEmpty ? "" : "?" + query)) else {
             throw GranolaError.malformed("bad URL for \(path)")
         }
+        var lastTransportError: Error?
         for attempt in 0..<maxAttempts {
             // At least 250 ms between requests keeps a full resync of a few
             // hundred notes well under Granola's rate limit (SPEC §6.3).
@@ -112,11 +113,27 @@ public actor GranolaClient {
             if wait > 0 { await sleep(wait) }
             lastRequest = ProcessInfo.processInfo.systemUptime
 
-            let response = try await transport.get(url, headers: [
-                "Authorization": "Bearer \(apiKey)",
-                "Accept": "application/json",
-                "User-Agent": "MeetingArchive/\(AppInfo.version) (macOS)",
-            ])
+            let response: HTTPResponse
+            do {
+                response = try await transport.get(url, headers: [
+                    "Authorization": "Bearer \(apiKey)",
+                    "Accept": "application/json",
+                    "User-Agent": "MeetingArchive/\(AppInfo.version) (macOS)",
+                ])
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as URLError where error.code == .cancelled {
+                throw error
+            } catch {
+                // The network, not Granola: a timeout, a dropped connection, a
+                // lid closed mid-request. Retried like a 5xx. Thrown at once,
+                // one Wi-Fi blip discarded every note a long first sync had
+                // fetched, and the next attempt started again from nothing.
+                lastTransportError = error
+                if attempt < maxAttempts - 1 { await sleep(min(pow(2, Double(attempt)), 120)) }
+                continue
+            }
+            lastTransportError = nil
             switch response.status {
             case 200..<300:
                 return (response.status, try JSONValue.parse(response.body))
@@ -137,6 +154,9 @@ public actor GranolaClient {
                 throw GranolaError.http(status: response.status, path: path, body: body)
             }
         }
+        // The system's own words ("The Internet connection appears to be
+        // offline.") say more than "kept failing".
+        if let lastTransportError { throw lastTransportError }
         throw GranolaError.retriesExhausted(path: path)
     }
 

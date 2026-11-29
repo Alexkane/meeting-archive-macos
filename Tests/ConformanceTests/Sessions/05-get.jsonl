@@ -9,3 +9,7 @@
 {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": 84000}}}
 {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": 999999}}}
 {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": "40000"}}}
+{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": -1}}}
+{"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": -100}}}
+{"jsonrpc": "2.0", "id": 14, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": 999999999}}}
+{"jsonrpc": "2.0", "id": 15, "method": "tools/call", "params": {"name": "get_meeting", "arguments": {"id": "granola:not_LONG", "transcript_offset": "-5"}}}

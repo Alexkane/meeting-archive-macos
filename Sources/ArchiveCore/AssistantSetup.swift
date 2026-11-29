@@ -61,6 +61,19 @@ public enum AssistantSetup {
     }
 }
 
+extension AssistantSetup {
+    /// Whether a client's own name (MCP `clientInfo.name`) is Claude Code's.
+    public static func isClaudeCode(_ client: String) -> Bool {
+        let name = client.lowercased()
+        return name.contains("claude") && name.contains("code")
+    }
+
+    /// Whether it is the Claude desktop app's ("claude-ai").
+    public static func isClaudeDesktop(_ client: String) -> Bool {
+        client.lowercased().contains("claude") && !isClaudeCode(client)
+    }
+}
+
 /// Which cloud service, if any, keeps a copy of everything in a folder.
 ///
 /// The app promises that meetings stay on this Mac. A backup folder inside a
@@ -98,9 +111,18 @@ public enum KeyEntry {
     /// checks it at once instead of waiting for a click on Connect. Twelve
     /// characters is far more than a keystroke or an autocorrection adds and
     /// far less than any key.
+    ///
+    /// What counts is the text that is new, not how much longer the field
+    /// got: a key pasted over a selected one of the same length adds nothing
+    /// to the length and is still a paste.
     public static func isPaste(old: String, new: String) -> Bool {
-        let added = new.trimmingCharacters(in: .whitespacesAndNewlines).count
-            - old.trimmingCharacters(in: .whitespacesAndNewlines).count
-        return added >= 12
+        let before = Array(old.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars)
+        let after = Array(new.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars)
+        var prefix = 0
+        while prefix < min(before.count, after.count), before[prefix] == after[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < min(before.count, after.count) - prefix,
+              before[before.count - 1 - suffix] == after[after.count - 1 - suffix] { suffix += 1 }
+        return after.count - prefix - suffix >= 12
     }
 }

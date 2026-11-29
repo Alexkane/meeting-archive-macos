@@ -6,6 +6,7 @@ public enum ArchiveError: Error, LocalizedError, Equatable {
     case readOnly
     case badTimestamp(String)
     case backupFailed(String)
+    case notAnArchive(path: String)
 
     public var errorDescription: String? {
         switch self {
@@ -19,6 +20,8 @@ public enum ArchiveError: Error, LocalizedError, Equatable {
             return "\"\(value)\" is not a timestamp the archive can store."
         case .backupFailed(let why):
             return why
+        case .notAnArchive(let path):
+            return "\(path) is a database, but not a Meeting Archive one. Nothing in it was changed."
         }
     }
 }
@@ -83,15 +86,36 @@ public actor ArchiveStore {
             db.close()
             throw ArchiveError.newerSchema(path: url.path, found: found, supported: Schema.version)
         }
+        let tables = Set(try db.run("SELECT name FROM sqlite_master WHERE type = 'table'").compactMap { $0.string("name") })
+        // Another program's database (a file the user pointed the archive at
+        // by mistake) is version 0 like a new file, but it is not empty.
+        // Without this it would be stamped as ours and have our tables added.
+        if found == 0, !tables.isEmpty, !tables.contains("meetings") {
+            db.close()
+            throw ArchiveError.notAnArchive(path: url.path)
+        }
         try db.exec("PRAGMA foreign_keys = ON")
         // Rollback journal, not WAL (SPEC §2.1): the archive stays one
         // self-contained file that can be copied, synced and backed up.
         try db.exec("PRAGMA journal_mode = DELETE")
-        // Only a new file needs the schema. Running the script on every open
-        // (as the reference does) takes a write lock each time just to set
-        // user_version to what it already is, so every launch of the app or
-        // helper would contend with whichever process is mid-sync.
-        if found != Schema.version { try db.exec(Schema.sql) }
+        // Only a new or unfinished file needs the schema. Running the script
+        // on every open (as the reference does) takes a write lock each time
+        // just to set user_version to what it already is, so every launch of
+        // the app or helper would contend with whichever process is mid-sync.
+        if found != Schema.version || !tables.isSuperset(of: Schema.tables) {
+            // One transaction. The script sets the version FIRST, so run bare
+            // and interrupted (a crash, a full disk) it leaves a file that
+            // claims to be complete and has no tables: every later open would
+            // skip the schema and fail on the first query.
+            try db.exec("BEGIN IMMEDIATE")
+            do {
+                try db.exec(Schema.sql)
+                try db.exec("COMMIT")
+            } catch {
+                try? db.exec("ROLLBACK")
+                throw error
+            }
+        }
         return db
     }
 
@@ -114,6 +138,9 @@ public actor ArchiveStore {
         if let stored = existing?.string("raw_json"), stored.utf8.elementsEqual(raw.utf8) {
             return .unchanged
         }
+        // `incomplete` only ever goes up here (SPEC §3.2). It is not part of
+        // the raw record, so a provider editing a title would otherwise
+        // quietly clear a flag the user set to say "this transcript was cut".
         let now = Timestamp.now().secondsForm
         let start = try canonicalUTC(m.startUTC)
         let end = try canonicalUTC(m.endUTC)
@@ -129,7 +156,7 @@ public actor ArchiveStore {
                 end_utc=excluded.end_utc, short_summary=excluded.short_summary,
                 summary=excluded.summary, notes=excluded.notes, tasks=excluded.tasks,
                 transcript=excluded.transcript, url=excluded.url,
-                incomplete=excluded.incomplete, raw_json=excluded.raw_json,
+                incomplete=max(incomplete, excluded.incomplete), raw_json=excluded.raw_json,
                 updated_at=excluded.updated_at
             """,
             [.text(m.id), .text(m.source), .text(m.sourceID), .text(m.title), .text(start), .optional(end),
@@ -162,14 +189,28 @@ public actor ArchiveStore {
              detail.isEmpty ? .null : .text(detail)])
     }
 
+    /// Write one bare `sync_runs` row. Tests only: it is how a test makes an
+    /// archive that last synced three weeks ago.
+    func recordRunForTesting(source: String, started: String, status: String) throws {
+        try db.run("INSERT INTO sync_runs (source, started_at, finished_at, status) VALUES (?,?,?,?)",
+                   [.text(source), .text(started), .text(started), .text(status)])
+    }
+
     /// Upsert `meetings` in one transaction and log the run in `sync_runs`
     /// whatever the outcome (SPEC §5.1): either every meeting is kept or none is.
+    ///
+    /// One meeting that cannot be stored (a start time that isn't one) is
+    /// different from a failed run: it is skipped and named in the run's
+    /// detail, and the rest are kept. `skipped` is what the adapter already
+    /// left out for the same reason.
     @discardableResult
     public func sync(source: String, meetings: [Meeting], detail: String = "", startedAt: String? = nil,
+                     skipped: [SkippedRecord] = [],
                      progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) throws -> SyncResult {
         try requireWritable()
         let started = startedAt ?? Timestamp.now().secondsForm
         var result = SyncResult()
+        result.skipped = skipped
         var failure: Error?
         do {
             // IMMEDIATE takes the write lock up front. A deferred transaction
@@ -180,10 +221,17 @@ public actor ArchiveStore {
             do {
                 for m in meetings {
                     result.seen += 1
-                    switch try upsert(m) {
-                    case .inserted: result.inserted += 1
-                    case .updated: result.updated += 1
-                    case .unchanged: result.unchanged += 1
+                    do {
+                        switch try upsert(m) {
+                        case .inserted: result.inserted += 1
+                        case .updated: result.updated += 1
+                        case .unchanged: result.unchanged += 1
+                        }
+                    } catch let error as ArchiveError {
+                        // Thrown before anything is written for this meeting,
+                        // so the transaction is untouched by it.
+                        guard case .badTimestamp = error else { throw error }
+                        result.skipped.append(SkippedRecord(id: m.id, why: errorText(error)))
                     }
                     progress?(result.seen, meetings.count)
                 }
@@ -195,7 +243,8 @@ public actor ArchiveStore {
         } catch {
             failure = error
         }
-        let note = failure.map { "\(detail) \(errorText($0))".trimmingCharacters(in: .whitespaces) } ?? detail
+        let note = (failure.map { "\(detail) \(errorText($0))" }
+                    ?? "\(detail) \(SkippedRecord.note(result.skipped))").trimmingCharacters(in: .whitespaces)
         try recordRun(source: source, started: started, status: failure == nil ? "ok" : "error",
                       result: result, detail: note)
         if let failure { throw failure }
@@ -209,14 +258,13 @@ public actor ArchiveStore {
                      progress: (@Sendable (_ done: Int, _ total: Int) -> Void)? = nil) async throws -> SyncResult {
         try requireWritable()
         let started = Timestamp.now().secondsForm
-        let meetings: [Meeting]
+        let fetched: Fetched
         do {
-            // Fetched in full BEFORE the transaction opens. The reference pulls
-            // lazily inside it, which holds the write lock across every network
-            // request of a sync and locks out the other processes sharing the
-            // file for as long as the provider takes (MACOS_APP §4: keep write
-            // transactions short).
-            meetings = try await source.meetings(since: since)
+            // Fetched in full BEFORE the transaction opens. Pulled inside it,
+            // the write lock is held across every network request of a sync
+            // and locks out the other processes sharing the file for as long
+            // as the provider takes (MACOS_APP §4: keep write transactions short).
+            fetched = try await source.fetch(since: since)
         } catch {
             // A run that never reached the database still gets its sync_runs
             // row; that row is how a silently broken sync becomes visible.
@@ -224,8 +272,8 @@ public actor ArchiveStore {
                            detail: "\(source.detail) \(errorText(error))")
             throw error
         }
-        return try sync(source: source.name, meetings: meetings, detail: source.detail, startedAt: started,
-                        progress: progress)
+        return try sync(source: source.name, meetings: fetched.meetings, detail: source.detail, startedAt: started,
+                        skipped: fetched.skipped, progress: progress)
     }
 
     /// Sync only what changed since the last good run (SPEC §5.2), or everything when `full`.
@@ -318,18 +366,14 @@ public actor ArchiveStore {
 
     /// Meetings newest first, filtered by an inclusive date range and by a
     /// substring of an attendee's email.
-    public func list(from: String? = nil, to: String? = nil, attendee: String? = nil,
+    public func list(from: DateBound? = nil, to: DateBound? = nil, attendee: String? = nil,
                      limit: Int = 50) throws -> [MeetingSummary] {
         var conditions: [String] = []
         var params: [SQLiteValue] = []
-        if let from, !from.isEmpty {
-            conditions.append("m.start_utc >= ?")
-            params.append(.text(from))
-        }
-        if let to, !to.isEmpty {
-            // Inclusive of the whole end day.
-            conditions.append("m.start_utc < date(?, '+1 day')")
-            params.append(.text(String(String.UnicodeScalarView(to.unicodeScalars.prefix(10)))))
+        for bound in [from, to].compactMap({ $0 }) {
+            // `comparison` is one of three fixed strings from DateBound, never input.
+            conditions.append("m.start_utc \(bound.comparison) ?")
+            params.append(.text(bound.moment))
         }
         if let attendee, !attendee.isEmpty {
             conditions.append("m.id IN (SELECT meeting_id FROM attendees WHERE email LIKE ?)")
@@ -391,6 +435,47 @@ public actor ArchiveStore {
                         lastRun: $0.string("last_run"), lastStatus: $0.string("last_status"),
                         lastOK: $0.string("last_ok"), lastDetail: $0.string("last_detail"))
         }
+    }
+
+    /// One sentence per live source the archive is behind on, for the
+    /// assistant (SPEC §8.2). Empty when everything expected is current.
+    ///
+    /// Results from a stale archive look exactly like results from a current
+    /// one. Without this an assistant asked "did I meet Sam this week?" says
+    /// no, when the truth is that nothing has been copied for three weeks (a
+    /// lapsed trial, a revoked key, a Mac that was off).
+    public func staleness(now: Timestamp = .now()) throws -> [String] {
+        var notes: [String] = []
+        for source in LiveSources.names {
+            guard let row = try db.run(
+                """
+                SELECT count(*) AS runs, max(CASE WHEN status = 'ok' THEN started_at END) AS last_ok
+                FROM sync_runs WHERE source = ?
+                """, [.text(source)]).first, row.int("runs") > 0
+            else { continue }   // never connected: nothing of this source's is expected here
+            guard let text = row.string("last_ok") else {
+                notes.append("Note: \(source) has never synced successfully, so its meetings "
+                             + "may be missing from these results.")
+                continue
+            }
+            // Two days, like the app's own "hasn't synced" warning and the
+            // CLI's `status --max-age-days`: a nightly job is a day behind by
+            // design just before it runs.
+            guard let last = Timestamp(iso: text) else { continue }
+            if now.seconds(since: last) > 2 * 86_400 {
+                let day = last.civil
+                notes.append("Note: \(source) has not synced since "
+                             + String(format: "%04d-%02d-%02d", day.year, day.month, day.day)
+                             + ", so meetings after that may be missing from these results.")
+            } else if try db.scalar("SELECT status FROM sync_runs WHERE source = ? ORDER BY id DESC LIMIT 1",
+                                    [.text(source)]) == .text("error") {
+                // Recent enough overall, but the newest attempt didn't work:
+                // the meeting from ten minutes ago is the one that is missing.
+                notes.append("Note: the last check of \(source) for new meetings failed, "
+                             + "so the newest may be missing from these results.")
+            }
+        }
+        return notes
     }
 
     public func meetingCount() throws -> Int {

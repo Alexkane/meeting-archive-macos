@@ -12,6 +12,10 @@ public enum Schema {
     /// Must equal `PRAGMA user_version` in `sql` and SPEC.md's spec version.
     public static let version = 1
 
+    /// Every table `sql` creates. A file is only treated as an archive (to
+    /// restore from, or to open at another path) if it has all of them.
+    static let tables: Set<String> = ["meetings", "attendees", "tags", "meetings_fts", "sync_runs"]
+
     public static let sql = """
 -- meeting-archive schema (SQLite).
 -- Provider-neutral: every adapter maps its data into these tables.

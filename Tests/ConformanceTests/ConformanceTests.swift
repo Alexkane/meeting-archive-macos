@@ -110,14 +110,22 @@ enum Reference {
                       stderr: String(decoding: try Data(contentsOf: files[2]), as: UTF8.self))
     }
 
-    static func python(_ arguments: [String], stdin: String = "") async throws -> Output {
+    static func python(_ arguments: [String], stdin: String = "",
+                       environment: [String: String] = [:]) async throws -> Output {
         try await run(URL(fileURLWithPath: "/usr/bin/env"), ["python3"] + arguments, stdin: stdin,
-                environment: ["PYTHONPATH": repo.appendingPathComponent("src").path])
+                environment: environment.merging(["PYTHONPATH": repo.appendingPathComponent("src").path]) { $1 })
     }
 
-    static func cli(db: URL, _ arguments: [String], stdin: String = "") async throws -> Output {
-        try await python(["-m", "meeting_archive.cli", "--db", db.path] + arguments, stdin: stdin)
+    static func cli(db: URL, _ arguments: [String], stdin: String = "",
+                    environment: [String: String] = [:]) async throws -> Output {
+        try await python(["-m", "meeting_archive.cli", "--db", db.path] + arguments, stdin: stdin,
+                         environment: environment)
     }
+
+    /// Where the recorded sessions pretend the user is. Far from UTC on
+    /// purpose: a date range read as UTC days gives the same answers as one
+    /// read as local days when the two coincide, and CI runs in UTC.
+    static let sessionZone = ["TZ": "Australia/Sydney"]
 
     static func temporaryFolder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("ma-conformance-\(UUID().uuidString)")
@@ -300,7 +308,7 @@ struct RoundTrip {
         // Restore Python's snapshot over a different archive.
         let other = try ArchiveStore(url: folder.appendingPathComponent("other.db"))
         #expect(try await other.meetingCount() == 0)
-        let safety = try await other.restore(from: snapshot)
+        let safety = try await other.restore(from: snapshot).safetyCopy
         #expect(FileManager.default.fileExists(atPath: safety.path))
         #expect(try await other.meetingCount() == 5)
         #expect(try await other.search("budget").first?.id == "jamie:abc123def456")
@@ -325,8 +333,13 @@ struct MCPConformance {
         let db = try await Reference.pythonGolden(in: folder).db
         let input = try String(contentsOf: Reference.sessions.appendingPathComponent("\(session).jsonl"), encoding: .utf8)
 
-        let python = try await Reference.cli(db: db, ["mcp"], stdin: input)
-        let swift = try await Reference.run(Reference.helper, ["--db", db.path], stdin: input)
+        let python = try await Reference.cli(db: db, ["mcp"], stdin: input, environment: Reference.sessionZone)
+        let swift = try await Reference.run(Reference.helper, ["--db", db.path], stdin: input,
+                                            environment: Reference.sessionZone)
+        try Self.expectSame(python, swift, session)
+    }
+
+    private static func expectSame(_ python: Reference.Output, _ swift: Reference.Output, _ session: String) throws {
         #expect(python.status == 0, "\(python.stderr)")
         #expect(swift.status == 0, "\(swift.stderr)")
 
@@ -336,6 +349,50 @@ struct MCPConformance {
         #expect(actual.count == expected.count)
         for (n, pair) in zip(actual, expected).enumerated() {
             #expect(pair.0 == pair.1, "\(session), reply \(n + 1)")
+        }
+    }
+
+    /// The date range is read as days where the user is, in both, and the
+    /// answer really changes with the zone (so the session can't be passing
+    /// by both ignoring it).
+    @Test func aDateIsADayWhereTheUserIs() async throws {
+        try Reference.require()
+        let folder = try Reference.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = try await Reference.pythonGolden(in: folder).db
+        // jamie:zzz999yyy888 starts 2026-03-05T18:30Z: the 5th in London, already the 6th in Sydney.
+        let ask = #"{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_meetings", "arguments": {"from_date": "2026-03-06", "to_date": "2026-03-06"}}}"# + "\n"
+        var answers: [String: String] = [:]
+        for zone in ["Australia/Sydney", "Europe/London", "America/Los_Angeles"] {
+            let python = try await Reference.cli(db: db, ["mcp"], stdin: ask, environment: ["TZ": zone])
+            let swift = try await Reference.run(Reference.helper, ["--db", db.path], stdin: ask, environment: ["TZ": zone])
+            try Self.expectSame(python, swift, zone)
+            answers[zone] = swift.stdout
+        }
+        #expect(answers["Australia/Sydney"]?.contains("jamie:zzz999yyy888") == true)
+        #expect(answers["Europe/London"]?.contains("jamie:zzz999yyy888") == false)
+        #expect(answers["America/Los_Angeles"]?.contains("jamie:zzz999yyy888") == false)
+    }
+
+    /// Both servers tell the assistant, in the same words, when the archive is behind.
+    @Test(arguments: [["30", "ok"], ["0", "error"]])
+    func sameNotesWhenTheArchiveIsBehind(_ how: [String]) async throws {
+        try Reference.require()
+        let folder = try Reference.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = try await Reference.pythonGolden(in: folder).db
+        let aged = try await Reference.python([Reference.driver.path, "age-runs", db.path, how[0], how[1]])
+        #expect(aged.status == 0, "\(aged.stderr)")
+        for session in ["03-search", "04-list", "05-get"] {
+            let input = try String(contentsOf: Reference.sessions.appendingPathComponent("\(session).jsonl"), encoding: .utf8)
+            let python = try await Reference.cli(db: db, ["mcp"], stdin: input, environment: Reference.sessionZone)
+            let swift = try await Reference.run(Reference.helper, ["--db", db.path], stdin: input,
+                                                environment: Reference.sessionZone)
+            try Self.expectSame(python, swift, "\(session), runs \(how)")
+            // And the note is really there (search and list) or really absent (get).
+            let noted = swift.stdout.contains(how[1] == "ok" ? "Note: granola has not synced since"
+                                                              : "Note: the last check of granola for new meetings failed")
+            #expect(noted == (session != "05-get"), "\(session)")
         }
     }
 

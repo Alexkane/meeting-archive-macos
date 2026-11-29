@@ -32,9 +32,17 @@ final class Syncer {
     private(set) var isBackingUp = false
     private(set) var granolaConnected = false
     private(set) var granolaKeyRejected: Bool
+    /// Why the key can't be used (rejected, or the plan lost API access), in
+    /// a sentence. Kept across launches with `granolaKeyRejected`.
+    private(set) var granolaKeyProblem: String?
     /// The last sync's error when it was a passing one (no network, Granola
-    /// down). Shown on the source's line; not a problem until it lasts two days.
+    /// down), in a plain sentence. Shown on the source's line; not a problem
+    /// until it lasts two days. Kept across launches: forgotten, the two-day
+    /// warning fell back to "Check your internet connection." whatever the
+    /// real cause had been.
     private(set) var lastSyncError: String?
+    /// Notes the last sync had to leave out (unshared, or unreadable).
+    private(set) var lastSyncSkipped = 0
     private(set) var backupFolder: String?
     private(set) var lastBackup: Date?
     private(set) var lastBackupSize: Int64?
@@ -49,6 +57,11 @@ final class Syncer {
     var settingsTab: SettingsTab = .sources
 
     @ObservationIgnored private var syncTask: Task<Void, Never>?
+    /// A sync asked for while one was running; `true` if any asked for everything.
+    @ObservationIgnored private var pendingSync: Bool?
+    /// Goes up each time the key is set or removed, so a sync that started
+    /// with the old key can't mark the new one as rejected.
+    @ObservationIgnored private var keyGeneration = 0
     @ObservationIgnored private var backupTask: Task<Void, Never>?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var pulseTimer: Timer?
@@ -72,6 +85,8 @@ final class Syncer {
         settings = AppSettings(environment: environment)
         archiveURL = settings.archiveURL(environment)
         granolaKeyRejected = settings.defaults.bool(forKey: Key.granolaKeyRejected)
+        granolaKeyProblem = settings.defaults.string(forKey: "granolaKeyProblem")
+        lastSyncError = settings.defaults.string(forKey: "lastSyncError")
         onboardingComplete = settings.onboardingComplete
         keepRunning = settings.keepRunning
         entitlement = settings.entitlement()
@@ -108,15 +123,48 @@ final class Syncer {
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.willPowerOffNotification, object: nil, queue: .main
         ) { _ in
-            Task { @MainActor in Syncer.shared.systemIsShuttingDown = true }
+            // Set here and now, not in a Task: a Task runs on a LATER turn of
+            // the main thread, and AppKit can ask whether to quit before it
+            // does. The flag was then still false, the "Quit Meeting Archive?"
+            // alert went up, and logging out stalled behind it. (The observer
+            // is delivered on the main queue, which is what assumeIsolated checks.)
+            MainActor.assumeIsolated { Syncer.shared.systemIsShuttingDown = true }
         }
-        TrialAnchor(environment: environment).touch(settings)
-        entitlement = settings.entitlement()
+        touchTrial()
         guard onboardingComplete else { return }   // nothing is created before the user says where
         openArchive()
         startSchedule()
         refreshClaude(autoRepair: true)
         syncNow()
+    }
+
+    /// Start or advance the trial clock. The start date's second copy is in
+    /// the Keychain, and a Keychain call blocks for as long as macOS is asking
+    /// the user to unlock it, so it is made off the main thread: on it, a
+    /// locked login keychain froze the menu-bar icon at login.
+    private func touchTrial() {
+        entitlement = settings.entitlement()
+        let environment = environment, settings = settings
+        Task {
+            await Task.detached { TrialAnchor(environment: environment).touch(settings) }.value
+            entitlement = settings.entitlement()
+        }
+    }
+
+    /// The helper asking for a sync because an assistant is about to read the
+    /// archive (`AppRefresher`). Any program can post the notification, so it
+    /// buys at most one sync a minute and nothing else.
+    private func listenForRefreshRequests() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name(AppRefresher.notificationName(environment)), object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                let syncer = Syncer.shared
+                let last = Schedule.plausible(syncer.settings.date(Key.lastSyncAttempt)) ?? .distantPast
+                guard syncer.settings.syncOnRead, Date().timeIntervalSince(last) >= 60 else { return }
+                syncer.syncNow()
+            }
+        }
     }
 
     /// Open (creating if needed) the archive at the configured location.
@@ -162,6 +210,8 @@ final class Syncer {
         keepRunning = on
         LoginItem.setEnabled(on)
         loginState = LoginItem.state
+        // Turned off here is not "the user switched it off in System Settings".
+        settings.defaults.set(loginState == .on, forKey: "loginItemWasOn")
         Task { await refresh() }
     }
 
@@ -204,6 +254,7 @@ final class Syncer {
 
     private func startSchedule() {
         guard timer == nil else { return }
+        listenForRefreshRequests()
         // One coarse tick decides what is due. Wall-clock checks, not long
         // timers: a timer set for "in an hour" or "at 03:17" doesn't fire on
         // time across sleep, and the first wake after 03:17 must still back up.
@@ -243,8 +294,13 @@ final class Syncer {
     func tick() {
         guard onboardingComplete, store != nil else { return }
         let now = Date()
+        // The trial clock moves while the app runs, not only at launch: an app
+        // left open for weeks otherwise knew nothing later than its launch.
+        // Hourly is plenty, and spares a write to disk every minute.
+        let seen = settings.date(AppSettings.LicenseKey.lastSeen) ?? .distantPast
+        if now.timeIntervalSince(seen) >= 3600 { settings.set(now, for: AppSettings.LicenseKey.lastSeen) }
         entitlement = settings.entitlement(now: now)
-        let lastSync = settings.date(Key.lastSyncAttempt) ?? .distantPast
+        let lastSync = Schedule.plausible(settings.date(Key.lastSyncAttempt), now: now) ?? .distantPast
         if now.timeIntervalSince(lastSync) >= Double(settings.syncEveryHours) * 3600 { syncNow() }
         if backupDue(now) { backUpNow(manual: false) }
         Task { await refresh() }
@@ -257,17 +313,19 @@ final class Syncer {
         let calendar = Calendar.current
         guard var boundary = calendar.date(bySettingHour: 3, minute: 17, second: 0, of: now) else { return false }
         if boundary > now { boundary = calendar.date(byAdding: .day, value: -1, to: boundary) ?? boundary }
-        let lastSuccess = settings.date(Key.lastBackupSuccess) ?? .distantPast
+        let lastSuccess = Schedule.plausible(settings.date(Key.lastBackupSuccess), now: now) ?? .distantPast
         if lastSuccess >= boundary { return false }
         // Today's backup hasn't happened. Try now; after a failure, hourly, so
         // a Drive folder that comes back is picked up without hammering a
         // folder that is gone.
-        let lastAttempt = settings.date(Key.lastBackupAttempt) ?? .distantPast
+        let lastAttempt = Schedule.plausible(settings.date(Key.lastBackupAttempt), now: now) ?? .distantPast
         return lastAttempt < boundary || now.timeIntervalSince(lastAttempt) >= 3600
     }
 
     private func setBusyPulse() {
-        if isBusy, pulseTimer == nil {
+        // No blinking for someone who has asked macOS for less motion: the
+        // icon then simply shows its "working" form until the work is done.
+        if isBusy, pulseTimer == nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             pulseTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { _ in
                 Task { @MainActor in Syncer.shared.pulse.toggle() }
             }
@@ -282,10 +340,20 @@ final class Syncer {
 
     /// Sync Granola now. Triggers are coalesced: at most one sync runs at a time.
     func syncNow(full: Bool = false) {
-        guard syncTask == nil, store != nil else { return }
+        guard store != nil else { return }
+        guard syncTask == nil else {
+            // Remembered, not dropped. A key pasted while a scheduled sync was
+            // running asked for a full sync here and silently didn't get one.
+            pendingSync = (pendingSync ?? false) || full
+            return
+        }
         syncTask = Task {
             await runSync(full: full)
             syncTask = nil
+            if let again = pendingSync {
+                pendingSync = nil
+                syncNow(full: again)
+            }
         }
     }
 
@@ -301,35 +369,58 @@ final class Syncer {
         guard let store else { return }
         settings.set(Date(), for: Key.lastSyncAttempt)
         entitlement = settings.entitlement()
-        granolaConnected = Credentials.hasGranolaKey(environment)
+        granolaConnected = await hasGranolaKey()
         guard entitlement.allowsSync, granolaConnected else {
             await refresh()
             return
         }
         isSyncing = true
         setBusyPulse()
+        let generation = keyGeneration
         do {
             guard let key = try await loadKey() else { throw LiveSourceError.noGranolaKey }
             let client = GranolaClient(apiKey: key, baseURL: environment.granolaBaseURL)
-            try await store.incrementalSync(GranolaAPIAdapter(client: client), full: full)
-            setKeyRejected(false)
-            lastSyncError = nil
-        } catch GranolaError.unauthorized {
-            // Needs the user, not a retry (MACOS_APP §6.1).
-            setKeyRejected(true)
+            let result = try await store.incrementalSync(GranolaAPIAdapter(client: client), full: full)
+            lastSyncSkipped = result.skipped.count
+            if generation == keyGeneration { setKeyRejected(nil) }
+            setLastSyncError(nil)
         } catch {
-            // Network, 429, 5xx: retried at the next trigger. It becomes a
-            // problem only if it lasts long enough to make the source stale.
-            lastSyncError = errorText(error)
+            let failure = SyncFailure(error)
+            if failure.needsUser {
+                // Needs the user, not a retry (MACOS_APP §6.1): said at once.
+                // Unless the key was replaced while this run was under way;
+                // then the verdict is on a key that is no longer in use.
+                if generation == keyGeneration { setKeyRejected(failure.sentence) }
+            } else {
+                // Network, 429, 5xx: retried at the next trigger. It becomes a
+                // problem only if it lasts long enough to make the source stale.
+                setLastSyncError(failure.sentence)
+            }
         }
         isSyncing = false
         setBusyPulse()
         await refresh()
     }
 
-    private func setKeyRejected(_ rejected: Bool) {
-        granolaKeyRejected = rejected
-        settings.defaults.set(rejected, forKey: Key.granolaKeyRejected)
+    /// Off the main thread, like every Keychain call: one made here once a
+    /// minute froze the menu for as long as a locked keychain kept its
+    /// "unlock" dialog up.
+    private func hasGranolaKey() async -> Bool {
+        let environment = environment
+        return await Task.detached { Credentials.hasGranolaKey(environment) }.value
+    }
+
+    /// nil clears it.
+    private func setKeyRejected(_ why: String?) {
+        granolaKeyRejected = why != nil
+        granolaKeyProblem = why
+        settings.defaults.set(why != nil, forKey: Key.granolaKeyRejected)
+        settings.defaults.set(why, forKey: "granolaKeyProblem")
+    }
+
+    private func setLastSyncError(_ sentence: String?) {
+        lastSyncError = sentence
+        settings.defaults.set(sentence, forKey: "lastSyncError")
     }
 
     // MARK: - Granola
@@ -366,7 +457,8 @@ final class Syncer {
         } catch {
             return .failed("Couldn't save the key to your Keychain: \(errorText(error))")
         }
-        setKeyRejected(false)
+        keyGeneration += 1
+        setKeyRejected(nil)
         granolaConnected = true
         syncNow(full: true)
         return .ok
@@ -379,7 +471,8 @@ final class Syncer {
             guard let key = try await loadKey() else { return .failed("No saved key was found.") }
             let result = await check(key: key)
             if result == .ok {
-                setKeyRejected(false)
+                keyGeneration += 1
+                setKeyRejected(nil)
                 granolaConnected = true
                 syncNow(full: true)
             }
@@ -392,9 +485,10 @@ final class Syncer {
     /// Remove the key. Archived meetings stay (MACOS_APP §5.4).
     func disconnectGranola() {
         try? Credentials.store(for: environment).removeGranolaKey()
-        setKeyRejected(false)
+        keyGeneration += 1
+        setKeyRejected(nil)
         granolaConnected = false
-        lastSyncError = nil
+        setLastSyncError(nil)
         Task { await refresh() }
     }
 
@@ -458,11 +552,11 @@ final class Syncer {
 
     /// Replace the archive with a snapshot; returns where the safety copy of
     /// the current archive went.
-    func restore(from snapshot: URL) async throws -> URL {
+    func restore(from snapshot: URL) async throws -> ArchiveStore.Restored {
         guard let store else { throw ArchiveError.readOnly }
-        let safety = try await store.restore(from: snapshot)
+        let restored = try await store.restore(from: snapshot)
         await refresh()
-        return safety
+        return restored
     }
 
     // MARK: - Archive location
@@ -471,7 +565,13 @@ final class Syncer {
     /// current archive is copied in; the original is left where it was.
     func moveArchive(to folder: URL) async throws {
         let target = folder.appendingPathComponent("meetings.db")
-        if !FileManager.default.fileExists(atPath: target.path), let store {
+        if FileManager.default.fileExists(atPath: target.path) {
+            // Only a real archive is adopted. Whatever else is called
+            // meetings.db there (a copy that was cut short, another program's
+            // file) would otherwise become "the archive", with the real one
+            // left behind and nothing saying so.
+            _ = try ArchiveStore.meetingCount(inArchiveAt: target)
+        } else if let store {
             try await store.copy(to: target)
         }
         settings.archivePath = target.path == environment.defaultArchiveURL.path ? nil : target.path
@@ -495,7 +595,14 @@ final class Syncer {
     /// (an app opened straight from Downloads or a disk image). That path
     /// changes on every launch, so registering it with Claude would break at
     /// the next one.
-    var isTranslocated: Bool { Bundle.main.bundlePath.contains("/AppTranslocation/") }
+    ///
+    /// The same goes for a copy opened from a disk image that macOS did not
+    /// translocate: its path is gone when the image is ejected.
+    var isTranslocated: Bool {
+        if Bundle.main.bundlePath.contains("/AppTranslocation/") { return true }
+        let values = try? Bundle.main.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey])
+        return values?.volumeIsReadOnly == true
+    }
 
     var claudeInstalled: Bool {
         if FileManager.default.fileExists(atPath: environment.claudeConfigURL.deletingLastPathComponent().path) {
@@ -514,7 +621,13 @@ final class Syncer {
         // Apps get moved. Repair the path silently, but only for someone who
         // connected Claude through this app before (MACOS_APP §6.3): never
         // write to Claude's config uninvited.
-        if autoRepair, settings.hasConnectedClaude, !isTranslocated, case .pathOutOfDate = claudeStatus {
+        //
+        // And only when the helper Claude points at is really gone. A second
+        // copy of the app (a newer download, opened once from Downloads)
+        // otherwise took Claude over from the copy in Applications, and when
+        // the download was deleted Claude's tools stopped working.
+        if autoRepair, settings.hasConnectedClaude, !isTranslocated, case .pathOutOfDate(let command) = claudeStatus,
+           !FileManager.default.fileExists(atPath: command) {
             try? connectClaude()
         }
     }
@@ -536,10 +649,15 @@ final class Syncer {
     /// True once an assistant has opened a session with the helper at or after
     /// `date`: the proof that connecting worked, as opposed to the config file
     /// merely having been written.
+    ///
+    /// Only the Claude desktop app counts (or a client that gave no name).
+    /// Any client counted at first, so Claude Code starting up while this
+    /// page was open made it say that Claude, the app, was connected.
     func assistantConnected(since date: Date) -> Bool {
         activityLog.entries(limit: 20).contains { entry in
             // One second of slack: the log's timestamps are whole milliseconds.
             entry.event == ActivityEntry.connected && (entry.date ?? .distantPast) >= date.addingTimeInterval(-1)
+                && (entry.client.map(AssistantSetup.isClaudeDesktop) ?? true)
         }
     }
 
@@ -554,19 +672,25 @@ final class Syncer {
     /// Quit Claude and open it again, which is when it reads its config and
     /// starts the helper. Asked for by a button, never done unprompted: the
     /// user may be mid-conversation.
-    func restartClaude() async {
-        guard canDriveOtherApps else { return }
+    ///
+    /// Returns false when Claude would not quit (it has a question of its own
+    /// up, or macOS refused the request). Opening it then only brings the old
+    /// one forward, with the old settings: the caller must say so rather than
+    /// wait for a connection that can't come.
+    @discardableResult
+    func restartClaude() async -> Bool {
+        guard canDriveOtherApps else { return false }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: Self.claudeBundleID)
-        running.forEach { $0.terminate() }
+        running.forEach { _ = $0.terminate() }
         // Opening it while the old process is still exiting just brings the
-        // dying one forward. Ten seconds is generous for a quit; after that,
-        // open anyway and let macOS sort it out.
+        // dying one forward. Ten seconds is generous for a quit.
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline, running.contains(where: { !$0.isTerminated }) {
             try? await Task.sleep(nanoseconds: 200_000_000)
         }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.claudeBundleID) else { return }
-        _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+        guard !running.contains(where: { !$0.isTerminated }) else { return false }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.claudeBundleID) else { return false }
+        return (try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())) != nil
     }
 
     var granolaInstalled: Bool {
@@ -603,18 +727,29 @@ final class Syncer {
 
     /// Stop launchd running the CLI's nightly job. The plist and the CLI are
     /// left exactly as they are: we never modify the CLI's installation.
-    func turnOffCLINightly() {
+    ///
+    /// `disable` is remembered by launchd outside that plist; the CLI's
+    /// `install-nightly` undoes it (`launchctl enable`) if the user goes back.
+    /// Returns false, recording nothing, when launchd refused.
+    @discardableResult
+    func turnOffCLINightly() -> Bool {
+        guard !environment.usesTestHome else { return false }   // a drill must never touch a real launchd job
         let label = "com.meeting-archive.nightly"
+        var disabled = false
         for arguments in [["bootout", "gui/\(getuid())/\(label)"], ["disable", "gui/\(getuid())/\(label)"]] {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
             process.arguments = arguments
             process.standardOutput = FileHandle.nullDevice
             process.standardError = FileHandle.nullDevice
-            try? process.run()
+            guard (try? process.run()) != nil else { continue }
             process.waitUntilExit()
+            // bootout fails when the job isn't loaded, which is fine; what
+            // has to work is disable, or the job runs again after a restart.
+            if arguments[0] == "disable" { disabled = process.terminationStatus == 0 }
         }
-        settings.defaults.set(true, forKey: "cliNightlyTurnedOff")
+        if disabled { settings.defaults.set(true, forKey: "cliNightlyTurnedOff") }
+        return disabled
     }
 
     var cliNightlyTurnedOff: Bool { settings.defaults.bool(forKey: "cliNightlyTurnedOff") }
@@ -625,13 +760,21 @@ final class Syncer {
     func refresh() async {
         if let store, let stats = try? await store.stats() { sources = stats }
         if let store, let weeks = try? await store.meetingsPerWeek() { weeklyMeetings = weeks }
-        granolaConnected = Credentials.hasGranolaKey(environment)
+        granolaConnected = await hasGranolaKey()
         entitlement = settings.entitlement()
         backupFolder = settings.backupFolder
-        lastBackup = settings.date(Key.lastBackupSuccess)
+        lastBackup = Schedule.plausible(settings.date(Key.lastBackupSuccess))
         lastBackupSize = settings.defaults.object(forKey: Key.lastBackupSize) as? Int64
         backupError = settings.defaults.string(forKey: Key.lastBackupError)
         loginState = LoginItem.state
+        // The login item switched off in System Settings is the user saying
+        // "don't keep this running", in the place macOS gives them to say it.
+        let wasOn = settings.defaults.bool(forKey: "loginItemWasOn")
+        if KeepRunning.userSwitchedOffLoginItem(wanted: keepRunning, wasOn: wasOn, isOn: loginState == .on) {
+            settings.keepRunning = false
+            keepRunning = false
+        }
+        if loginState != .notApplicable { settings.defaults.set(loginState == .on, forKey: "loginItemWasOn") }
         problems = currentProblems()
         guard onboardingComplete else { return }
         let messages = notifier.update(active: problems)
@@ -652,16 +795,19 @@ final class Syncer {
             return found
         }
         if granolaKeyRejected {
-            found.append(Problem(kind: .keyRejected, title: "Granola key no longer works",
-                                 message: "Granola key no longer works. Update it in Settings."))
-        } else if granolaConnected, !isSyncing, settings.date(Key.lastSyncAttempt) != nil,
-                  Health.staleSources(stats: sources, watched: ["granola"], now: now) == ["granola"] {
+            found.append(Problem(kind: .keyRejected, title: "Granola needs your attention",
+                                 message: granolaKeyProblem ?? "Granola no longer accepts your key. Add a new one in Settings."))
+        } else if Health.showStale(
             // Watched only while connected: someone who imported from Jamie and
             // skipped Granola must not be told forever that Granola never synced.
+            connected: granolaConnected, everAttempted: settings.date(Key.lastSyncAttempt) != nil,
+            stale: Health.staleSources(stats: sources, watched: ["granola"], now: now) == ["granola"],
+            syncing: isSyncing, alreadyShowing: problems.contains { $0.kind == .sourceStale }) {
             let lastOK = sources.first { $0.source == "granola" }?.lastOK.flatMap { Timestamp(iso: $0)?.date }
-            let since = lastOK.map { "since \(Format.weekday($0))" } ?? "yet"
+            let since = lastOK.map { "since \(Format.since($0, now: now))" } ?? "yet"
             found.append(Problem(kind: .sourceStale, id: "sourceStale:granola", title: "Granola hasn't synced \(since)",
-                                 message: "Granola hasn't synced \(since). \(lastSyncError ?? "Check your internet connection.")"))
+                                 message: "Granola hasn't synced \(since). "
+                                    + (lastSyncError ?? "Meeting Archive will keep trying.")))
         }
         if let backupError {
             found.append(Problem(kind: .backupFailed, title: "Last backup failed", message: "Backup failed. \(backupError)"))
@@ -686,6 +832,21 @@ final class Syncer {
         }
     }
 
+    /// "Backups — last night" for the menu, or nil before setup. The menu
+    /// said "All good" without a word about backups, so "off" and "three days
+    /// ago" both looked like "fine".
+    var backupLine: String? {
+        guard onboardingComplete else { return nil }
+        guard backupFolder != nil else { return "Backups — off" }
+        if isBackingUp { return "Backups — backing up…" }
+        guard let lastBackup else { return "Backups — none yet" }
+        return "Backups — last \(Format.relative(lastBackup))"
+    }
+
+    /// True when there is nothing for "All good" to be about: no note-taker
+    /// connected and nothing imported.
+    var nothingConnected: Bool { !granolaConnected && totalMeetings == 0 }
+
     /// One line per source for the menu: "Granola — synced 4 min ago · 42".
     var sourceLines: [String] {
         var lines: [String] = []
@@ -697,7 +858,11 @@ final class Syncer {
             let count = stats.map { " · \($0.meetings)" } ?? ""
             var state: String
             if LiveSources.names.contains(name) {
-                if isSyncing {
+                if !granolaConnected {
+                    // Its archived meetings stay, but "synced 4 min ago" after
+                    // Disconnect says something is still being copied.
+                    state = "not connected"
+                } else if isSyncing {
                     state = "syncing…"
                 } else if let lastOK = stats?.lastOK.flatMap({ Timestamp(iso: $0)?.date }) {
                     state = "synced \(Format.relative(lastOK))"

@@ -126,19 +126,24 @@ private struct SourcesTab: View {
     private var granolaStatus: String {
         guard syncer.granolaConnected else { return "Not connected. Connect with a Granola API key to sync new meetings." }
         if syncer.isSyncing { return "Syncing…" }
-        let count = granola?.meetings ?? 0
-        let meetings = "\(count) meeting\(count == 1 ? "" : "s")"
-        if syncer.granolaKeyRejected { return "The key no longer works · \(meetings) archived" }
+        let meetings = Format.count(granola?.meetings ?? 0, "meeting")
+        if syncer.granolaKeyRejected {
+            return "\(syncer.granolaKeyProblem ?? "Granola no longer accepts your key.") \(meetings) archived so far."
+        }
         let synced = granola?.lastOK.flatMap { Timestamp(iso: $0)?.date }.map { "Synced \(Format.relative($0))" }
             ?? "Waiting for the first sync"
-        if let error = syncer.lastSyncError { return "\(synced) · \(meetings). The last try failed and will be repeated: \(error)" }
-        return "\(synced) · \(meetings)"
+        if let error = syncer.lastSyncError { return "\(synced) · \(meetings). The last try didn't work. \(error)" }
+        // A note Granola lists but won't hand over (it was unshared, say) is
+        // left out so the rest can be copied. Said, so it isn't a silent gap.
+        let skipped = syncer.lastSyncSkipped == 0 ? ""
+            : " \(Format.count(syncer.lastSyncSkipped, "note")) couldn't be copied (Granola wouldn't hand \(syncer.lastSyncSkipped == 1 ? "it" : "them") over)."
+        return "\(synced) · \(meetings)." + skipped
     }
 
     private var jamieStatus: String {
         guard let jamie else { return "Nothing imported. Jamie's export brings in your past meetings." }
         let incomplete = jamie.incomplete > 0 ? " · \(jamie.incomplete) marked incomplete" : ""
-        return "\(jamie.meetings) meeting\(jamie.meetings == 1 ? "" : "s") imported\(incomplete)"
+        return "\(Format.count(jamie.meetings, "meeting")) imported\(incomplete)"
     }
 
     private func importCSV() {
@@ -150,8 +155,9 @@ private struct SourcesTab: View {
             do {
                 let result = try await syncer.importJamie(url) { _, _ in }
                 importMessage = "\(result.inserted) new, \(result.updated) updated, \(result.unchanged) already there."
+                    + (result.skipped.isEmpty ? "" : " \(Format.count(result.skipped.count, "row")) couldn't be read and \(result.skipped.count == 1 ? "was" : "were") left out.")
             } catch {
-                importMessage = errorText(error)
+                importMessage = "That file couldn't be imported. \(errorText(error))"
                 importFailed = true
             }
         }
@@ -205,7 +211,15 @@ private struct GranolaKeySheet: View {
         Task {
             let result = await syncer.connectGranola(key: key)
             checking = false
-            if case .failed(let why) = result { problem = why } else { dismiss() }
+            // Emptied on failure: a rejected key left in the field made the
+            // next paste land on the end of it, which was rejected too.
+            key = ""
+            if case .failed(let why) = result {
+                problem = why
+                keyFocused = true
+            } else {
+                dismiss()
+            }
         }
     }
 }
@@ -219,7 +233,7 @@ private struct IncompleteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Mark incomplete meetings").font(.title3.weight(.semibold))
-            Text("Jamie doesn't say which meetings its plan limits shortened. Paste their meeting ids, one per line, and they'll be labelled so you and Claude know the content is partial.")
+            Text("Jamie doesn't say which meetings its plan limits shortened. Paste their meeting IDs (the first column of Jamie's export file), one per line, and they'll be labelled so you and your assistant know the content is partial.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -235,7 +249,7 @@ private struct IncompleteSheet: View {
                     let ids = text.split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == ";" }).map(String.init)
                     Task {
                         let changed = (try? await syncer.markJamieIncomplete(ids: ids)) ?? 0
-                        result = "\(changed) meeting\(changed == 1 ? "" : "s") marked incomplete"
+                        result = "\(Format.count(changed, "meeting")) marked incomplete"
                             + (changed < ids.count ? " (\(ids.count - changed) were unknown or already marked)." : ".")
                     }
                 }
@@ -283,21 +297,27 @@ private struct BackupsTab: View {
             } footer: {
                 Text("Every night a copy of your archive is checked, compressed and saved here. Pick a folder a cloud service syncs, so a copy exists away from this Mac.")
             }
-            Section("Keep") {
+            Section {
                 Stepper("Daily copies: \(retention.daily)", value: $retention.daily, in: 1...60)
                 Stepper("Weekly copies: \(retention.weekly)", value: $retention.weekly, in: 0...52)
                 Stepper("Monthly copies: \(retention.monthly)", value: $retention.monthly, in: 0...120)
+            } header: {
+                Text("Keep")
+            } footer: {
+                // Lowering a number deletes backups, at the next backup, with
+                // no further question. Said where the numbers are.
+                Text("Older copies beyond these are removed the next time a backup is made. The newest copy is always kept.")
             }
             Section {
                 Button("Restore from a Backup…") { chooseSnapshot() }
                     .disabled(syncer.store == nil)
                 if let restoreMessage { ResultLine(system: true, ok: !restoreFailed, text: restoreMessage) }
             } footer: {
-                Text("Restoring replaces your archive with a backup. Your current archive is saved beside it first, so nothing is lost.")
+                Text("Restoring replaces your archive with a backup, after checking the backup is sound. Your current archive is saved beside it first, so nothing is lost.")
             }
         }
         .formStyle(.grouped)
-        .frame(height: 494)
+        .frame(height: 566)
         .onChange(of: retention) { syncer.setRetention(retention) }
         .confirmationDialog("Replace your archive with this backup?", isPresented: .init(
             get: { restoreCandidate != nil }, set: { if !$0 { restoreCandidate = nil } })) {
@@ -345,8 +365,9 @@ private struct BackupsTab: View {
         restoreCandidate = nil
         Task {
             do {
-                let safety = try await syncer.restore(from: snapshot)
-                restoreMessage = "Restored. Your previous archive was saved as \(safety.lastPathComponent)."
+                let restored = try await syncer.restore(from: snapshot)
+                restoreMessage = "Restored \(Format.count(restored.meetings, "meeting")). "
+                    + "Your previous archive (\(Format.count(restored.previousMeetings, "meeting"))) was saved as \(restored.safetyCopy.lastPathComponent)."
                 restoreFailed = false
             } catch {
                 restoreMessage = "Nothing was changed. \(errorText(error))"
@@ -388,7 +409,10 @@ private struct ClaudeTab: View {
                         }
                         if needsRestart, syncer.canDriveOtherApps {
                             Button(syncer.claudeRunning ? "Restart Claude" : "Open Claude") {
-                                Task { await syncer.restartClaude() }
+                                Task {
+                                    problem = await syncer.restartClaude() ? nil
+                                        : "Claude didn't restart. Quit Claude and open it again to finish."
+                                }
                             }
                         }
                     }
@@ -434,11 +458,13 @@ private struct ClaudeTab: View {
                 Text("Written on this Mac and kept only here. It records what was asked and how much came back, never the content of a meeting.")
             }
             Section {
+                // The message names where this app is. From Downloads or a
+                // disk image that place is temporary (see the note above).
                 LabeledContent("Claude Code") {
-                    Button("Copy Message") { copyMessage(for: "Claude Code") }
+                    Button("Copy Message") { copyMessage(for: "Claude Code") }.disabled(syncer.isTranslocated)
                 }
                 LabeledContent("Another assistant") {
-                    Button("Copy Message") { copyMessage(for: "your assistant") }
+                    Button("Copy Message") { copyMessage(for: "your assistant") }.disabled(syncer.isTranslocated)
                 }
                 LabeledContent("ChatGPT") {
                     Text("Not possible yet").foregroundStyle(.secondary)
@@ -482,7 +508,15 @@ private struct ClaudeTab: View {
     /// Settings were written here and Claude has not come back to read them.
     private var needsRestart: Bool {
         guard let connectedAt else { return false }
-        return !entries.contains { $0.event == ActivityEntry.connected && ($0.date ?? .distantPast) >= connectedAt.addingTimeInterval(-1) }
+        return !entries.contains {
+            $0.event == ActivityEntry.connected && ($0.date ?? .distantPast) >= connectedAt.addingTimeInterval(-1) && isClaude($0)
+        }
+    }
+
+    /// From the Claude desktop app (or a client that gave no name). The list
+    /// holds every assistant's requests; this section is about one of them.
+    private func isClaude(_ entry: ActivityEntry) -> Bool {
+        entry.client.map(AssistantSetup.isClaudeDesktop) ?? true
     }
 
     private var tone: StatusRow.Tone {
@@ -497,7 +531,7 @@ private struct ClaudeTab: View {
         switch syncer.claudeStatus {
         case .registered:
             // Proof over assumption: say when Claude last actually asked.
-            if let last = entries.first?.date { return "Connected. Last request \(Format.relative(last))." }
+            if let last = entries.first(where: isClaude)?.date { return "Connected. Last request \(Format.relative(last))." }
             return "Added to Claude's settings. It connects the next time Claude opens."
         case .pathOutOfDate: return "Claude is pointed at an old copy of this app."
         case .otherCommand: return "Claude is using the command-line version. Both read the same archive."
@@ -564,7 +598,7 @@ private struct PrivacyTab: View {
     var body: some View {
         Form {
             Section {
-                fact("Your meetings", "One file on this Mac: \(Format.path(syncer.archiveURL.path)). There is no account and no Meeting Archive server, so there is nowhere else for them to be.")
+                fact("Your meetings", meetings)
             } header: {
                 Text("What stays here")
             }
@@ -613,11 +647,33 @@ private struct PrivacyTab: View {
         return "A copy is written every night to \(Format.path(folder)), and nowhere else."
     }
 
-    private var assistant: String {
-        guard case .registered = syncer.claudeStatus else {
-            return "Claude isn't connected through this app. Nothing is read by an assistant unless you connect one."
+    private var meetings: String {
+        let path = Format.path(syncer.archiveURL.path)
+        // "It stays on this Mac" is only true of a folder nothing syncs.
+        if let service = CloudService.name(forPath: syncer.archiveURL.path) {
+            return "One file: \(path). \(service) syncs that folder, so \(service) holds a copy of your archive too. There is no account and no Meeting Archive server."
         }
-        return "Claude reads a meeting only when a question of yours needs it. What it reads becomes part of your conversation with Claude, like anything you type to it. Every request is listed under Assistant."
+        return "One file on this Mac: \(path). There is no account and no Meeting Archive server, and the app itself sends your meetings nowhere."
+    }
+
+    /// Who can read the archive, from what is true rather than from one
+    /// setting: Claude's settings file, and the record of who has actually
+    /// asked. The first version looked only at "did this app connect Claude",
+    /// and told someone using Claude Code that no assistant could read anything.
+    private var assistant: String {
+        var names: [String] = []
+        switch syncer.claudeStatus {
+        case .registered, .otherCommand, .pathOutOfDate: names.append("Claude")
+        case .notRegistered, .notInstalled, .invalid: break
+        }
+        for entry in syncer.activityLog.entries(limit: 200) where !names.contains(entry.who) && entry.who != "An assistant" {
+            names.append(entry.who)
+        }
+        guard !names.isEmpty else {
+            return "No assistant is connected, and none has asked for anything. Nothing is read by an assistant unless you connect one."
+        }
+        let who = names.formatted(.list(type: .and))
+        return "\(who) can search your archive and read meetings from it. What an assistant reads becomes part of your conversation with it, so it is sent to the company that makes it (Anthropic, for Claude) like anything you type. Every request is listed under Assistant."
     }
 }
 
@@ -669,7 +725,7 @@ private struct GeneralTab: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Claude can search your archive whether or not this app is open. The app is what keeps new meetings and backups coming, so it is built to be left on: it sleeps between checks, and uses no processor time while it does.")
+                Text("Claude can search your archive whether or not this app is open. The app is what keeps new meetings and backups coming, so it is built to be left on: it sleeps between checks, and uses almost no power while it does.")
             }
             Section {
                 Picker("Check for new meetings", selection: $syncEveryHours) {
@@ -687,8 +743,8 @@ private struct GeneralTab: View {
                     } else {
                         StatusRow(tone: .idle, text: "The command-line nightly job is also installed. Running both is harmless, just redundant.")
                         Button("Turn It Off") {
-                            syncer.turnOffCLINightly()
-                            nightlyOff = true
+                            nightlyOff = syncer.turnOffCLINightly()
+                            archiveProblem = nightlyOff ? nil : "macOS wouldn't turn the nightly job off. To remove it yourself, run: meeting-archive uninstall-nightly"
                         }
                     }
                 }
@@ -702,6 +758,27 @@ private struct GeneralTab: View {
         guard let folder = Panels.chooseFolder(prompt: "Use This Folder",
                                                message: "Choose a folder for your archive. If it has no archive yet, yours is copied there; the original stays where it is.")
         else { return }
+        // Two things worth a question before anything changes: switching to
+        // an archive that is already there (yours is NOT copied over it), and
+        // putting every transcript in a folder a cloud service uploads.
+        let target = folder.appendingPathComponent("meetings.db")
+        var cautions: [String] = []
+        if FileManager.default.fileExists(atPath: target.path) {
+            let count = try? ArchiveStore.meetingCount(inArchiveAt: target)
+            cautions.append(count.map { "That folder already has an archive with \(Format.count($0, "meeting")). Meeting Archive will switch to it; your current archive is left where it is and is not copied." }
+                            ?? "That folder already has a file called meetings.db.")
+        }
+        if let service = CloudService.name(forPath: folder.path) {
+            cautions.append("\(service) syncs that folder, so \(service) will hold a copy of your whole archive.")
+        }
+        if !cautions.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Use this folder for your archive?"
+            alert.informativeText = cautions.joined(separator: "\n\n")
+            alert.addButton(withTitle: "Use This Folder")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
         Task {
             do {
                 try await syncer.moveArchive(to: folder)
@@ -719,6 +796,7 @@ private struct LicenseTab: View {
     @Environment(Syncer.self) private var syncer
     @State private var key = ""
     @State private var problem: String?
+    @State private var confirmingRemoval = false
 
     var body: some View {
         Form {
@@ -736,7 +814,7 @@ private struct LicenseTab: View {
             }
             if case .licensed = syncer.entitlement {
                 Section {
-                    Button("Remove Licence from This Mac", role: .destructive) { syncer.removeLicense() }
+                    Button("Remove Licence from This Mac…", role: .destructive) { confirmingRemoval = true }
                 }
             } else {
                 Section("Have a licence key?") {
@@ -769,5 +847,10 @@ private struct LicenseTab: View {
         }
         .formStyle(.grouped)
         .frame(height: 264)
+        .confirmationDialog("Remove the licence from this Mac?", isPresented: $confirmingRemoval) {
+            Button("Remove Licence", role: .destructive) { syncer.removeLicense() }
+        } message: {
+            Text("New meetings and backups stop until a key is entered again. Keep a copy of your key: it isn't stored anywhere else. Your archive is not affected.")
+        }
     }
 }

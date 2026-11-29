@@ -70,7 +70,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        Syncer.shared.confirmQuit() ? .terminateNow : .terminateCancel
+        // Logging out, restarting and shutting down arrive as a quit request
+        // that says why. They are never the user choosing to stop the app, and
+        // a question here holds up the whole logout ("Meeting Archive
+        // interrupted logout"). Asked of the event itself as well as the
+        // power-off notification, because either can arrive first.
+        if let reason = NSAppleEventManager.shared().currentAppleEvent?
+            .attributeDescriptor(forKeyword: kAEQuitReason)?.enumCodeValue,
+           [kAELogOut, kAEReallyLogOut, kAERestart, kAEShutDown].contains(reason) {
+            return .terminateNow
+        }
+        return Syncer.shared.confirmQuit() ? .terminateNow : .terminateCancel
     }
 
     /// Closing the search or setup window must not quit a menu-bar app.
@@ -87,12 +97,20 @@ struct MenuContent: View {
         if !syncer.onboardingComplete {
             Button("Finish Setting Up…") { WindowManager.shared.showOnboarding() }
             Divider()
-        } else if let problem = syncer.problems.first {
-            Button("▲ \(problem.title)") { showSettings(syncer.tab(for: problem)) }
+        } else if !syncer.problems.isEmpty {
+            // Every problem, not only the first: a failed backup hidden behind
+            // a stale sync is found only after the sync is fixed.
+            ForEach(syncer.problems) { problem in
+                Button("▲ \(problem.title)") { showSettings(syncer.tab(for: problem)) }
+            }
+        } else if syncer.nothingConnected {
+            // "All good" with nothing connected and nothing archived is not a status.
+            Button("Connect a note-taker…") { showSettings(.sources) }
         } else {
-            Text("● All good · \(syncer.totalMeetings) meeting\(syncer.totalMeetings == 1 ? "" : "s")")
+            Text("● All good · \(Format.count(syncer.totalMeetings, "meeting"))")
         }
         ForEach(syncer.sourceLines, id: \.self) { Text($0) }
+        if let backups = syncer.backupLine { Text(backups) }
         if case .trial(let days) = syncer.entitlement, syncer.onboardingComplete {
             Button("Free trial · \(days) day\(days == 1 ? "" : "s") left") { showSettings(.license) }
         }

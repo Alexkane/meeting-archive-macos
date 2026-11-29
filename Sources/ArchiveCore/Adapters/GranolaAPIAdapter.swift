@@ -14,15 +14,51 @@ public struct GranolaAPIAdapter: MeetingSource {
 
     /// Every note updated after `since` (all notes when nil).
     public func meetings(since: String?) async throws -> [Meeting] {
-        var meetings: [Meeting] = []
+        try await fetch(since: since).meetings
+    }
+
+    /// If this many notes or more are fetched and every one is skipped, the
+    /// fault is not in the notes (SPEC §5.1).
+    static let allSkippedFailsAt = 5
+
+    /// Every note updated after `since`, leaving out (and naming) any that
+    /// can't be fetched or translated.
+    ///
+    /// Without the skipping, one note Granola lists but won't serve (a shared
+    /// note whose access was withdrawn answers 403) failed the whole run, and
+    /// because a failed run never moves the incremental window on, every
+    /// later run met the same note and failed too: nothing was archived
+    /// again, by the app, the helper or the CLI, with no way out.
+    public func fetch(since: String?) async throws -> Fetched {
+        var fetched = Fetched(meetings: [])
         for summary in try await client.listNotes(updatedAfter: since) {
             // A note deleted in Granola is skipped, never removed here: the
             // archive is a record of what existed (SPEC §3.3).
             if summary["deleted_at"]?.isTruthy == true { continue }
-            guard let id = summary.text("id") else { throw GranolaError.malformed("a note without an id") }
-            meetings.append(try Self.toMeeting(try await client.note(id: id)))
+            let id = summary.text("id")
+            do {
+                guard let id else { throw GranolaError.malformed("a note without an id") }
+                fetched.meetings.append(try Self.toMeeting(try await client.note(id: id)))
+            } catch let error as GranolaError {
+                // Only what is about this one note. A rejected key, a plan
+                // without API access (402), rate limiting and the network are
+                // about the account or the service, and fail the run.
+                switch error {
+                case .http(let status, _, _) where status != 402 && (400..<500).contains(status):
+                    fetched.skipped.append(SkippedRecord(id: id ?? "(a note without an id)", why: "HTTP \(status)"))
+                case .malformed(let what):
+                    fetched.skipped.append(SkippedRecord(id: id ?? "(a note without an id)",
+                                                         why: "unexpected content: \(what)"))
+                default:
+                    throw error
+                }
+            }
         }
-        return meetings
+        if fetched.meetings.isEmpty, fetched.skipped.count >= Self.allSkippedFailsAt, let first = fetched.skipped.first {
+            throw GranolaError.malformed(
+                "none of \(fetched.skipped.count) notes could be read (the first: \(first.id), \(first.why))")
+        }
+        return fetched
     }
 
     /// Map a Granola note (from Get Note, with transcript) to a Meeting.
@@ -44,9 +80,12 @@ public struct GranolaAPIAdapter: MeetingSource {
         for person in (note["attendees"]?.arrayValue ?? []) + (event["invitees"]?.arrayValue ?? []) {
             guard let email = person.text("email")?.lowercased() else { continue }
             if let existing = names[email], existing != nil { continue }
+            // The address repeated as the name is not a name (SPEC §4.3), and
+            // would be shown to the assistant as "pat@x.com <pat@x.com>".
+            let name = person.text("name").flatMap { $0.lowercased() == email ? nil : $0 }
             // updateValue, not subscript assignment: assigning nil through the
             // subscript would remove the attendee instead of recording "no name".
-            names.updateValue(person.text("name"), forKey: email)
+            names.updateValue(name, forKey: email)
         }
         let attendees = names
             .map { Attendee(email: $0.key, name: $0.value) }

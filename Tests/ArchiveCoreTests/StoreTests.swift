@@ -96,15 +96,22 @@ func count(_ url: URL, _ table: String) throws -> Int {
         #expect(stats[0].lastDetail?.contains("provider went away") == true)
     }
 
-    @Test func oneBadMeetingRollsBackTheWholeRun() async throws {
+    /// One meeting that can't be stored is skipped and named; it does not
+    /// cost the run the others (SPEC §5.1). The first release rolled the whole
+    /// run back, and since a failed run never moves the window on, the same
+    /// meeting failed every later run too.
+    @Test func oneMeetingThatCannotBeStoredIsSkippedAndNamed() async throws {
         let scratch = try Scratch()
         let store = try scratch.store()
-        let batch = [meeting("1"), meeting("2"), meeting("3", start: "not a time")]
-        await #expect(throws: ArchiveError.badTimestamp("not a time")) {
-            try await store.sync(source: "t", meetings: batch)
-        }
-        #expect(try count(store.url, "meetings") == 0)    // all or nothing (SPEC §5.1)
-        #expect(try await store.stats()[0].lastStatus == "error")
+        let batch = [meeting("1"), meeting("2", start: "not a time"), meeting("3")]
+        let result = try await store.sync(source: "t", meetings: batch, detail: "d")
+        #expect(result.seen == 3 && result.inserted == 2)
+        #expect(result.skipped.map(\.id) == ["t:2"])
+        #expect(try count(store.url, "meetings") == 2)
+        let stats = try await store.stats()[0]
+        #expect(stats.lastStatus == "ok")
+        #expect(stats.lastDetail?.hasPrefix("d skipped 1: t:2 (") == true)
+        #expect(try await store.lastOKSync(source: "t") != nil)   // the window moves on
     }
 
     @Test func timestampsAreStoredCanonical() async throws {
@@ -180,7 +187,10 @@ func count(_ url: URL, _ table: String) throws -> Int {
                 == ["jamie:lock00000001", "jamie:zzz999yyy888", "jamie:abc123def456"])   // newest first
         #expect(try await store.list(attendee: "sam@example.org").map(\.id) == ["jamie:abc123def456"])
         // to_date includes the whole end day: the 18:30 meeting on the 5th is in.
-        #expect(try await store.list(from: "2026-03-03", to: "2026-03-05").map(\.id) == ["jamie:zzz999yyy888"])
+        let utc = TimeZone(identifier: "UTC")!
+        #expect(try await store.list(from: DateBound("2026-03-03", end: false, timeZone: utc),
+                                     to: DateBound("2026-03-05", end: true, timeZone: utc)).map(\.id)
+                == ["jamie:zzz999yyy888"])
         #expect(try await store.list(limit: 1).count == 1)
     }
 
@@ -348,7 +358,7 @@ func count(_ url: URL, _ table: String) throws -> Int {
         try await store.sync(source: "t", meetings: [meeting(text: "added after the backup")])
         #expect(try await store.meetingCount() == 4)
 
-        let safety = try await store.restore(from: snapshot)
+        let safety = try await store.restore(from: snapshot).safetyCopy
         #expect(try await store.meetingCount() == 3)       // back to the snapshot
         #expect(try await store.search("budget").count == 1)   // and still a working archive
         #expect(try count(safety, "meetings") == 4)        // nothing was lost: the newer state is beside it

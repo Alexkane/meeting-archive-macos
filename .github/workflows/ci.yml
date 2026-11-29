@@ -46,8 +46,23 @@ jobs:
       - name: Rehearse the release
         run: DRY_RUN=1 SKIP_TESTS=1 scripts/release.sh
 
+      # The runners are Apple silicon, so a plain run only ever exercises the
+      # arm64 half; an Intel half that failed to load would ship unnoticed.
+      # `arch -x86_64` runs the other half under Rosetta, through a real
+      # session: start, list the tools, exit.
       - name: Both architectures run
         run: |
+          softwareupdate --install-rosetta --agree-to-license >/dev/null 2>&1 || true
           helper="build/Meeting Archive.app/Contents/Helpers/meeting-archive-mcp"
-          lipo -archs "$helper"
-          "$helper" --version
+          lipo -archs "$helper" | grep -q x86_64
+          lipo -archs "$helper" | grep -q arm64
+          home="$(mktemp -d)"
+          db="$home/empty.db"
+          sqlite3 "$db" 'VACUUM'
+          ask='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+          for slice in arm64 x86_64; do
+            arch "-$slice" "$helper" --version
+            # --db: a helper pointed at a file touches nothing else. The home
+            # is a throwaway all the same.
+            printf '%s\n' "$ask" | MEETING_ARCHIVE_HOME="$home" arch "-$slice" "$helper" --db "$db" | grep -q search_meetings
+          done

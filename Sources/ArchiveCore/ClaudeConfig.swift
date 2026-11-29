@@ -51,13 +51,13 @@ public struct ClaudeConfig: Sendable {
         do {
             value = try JSONValue.parse(data)
         } catch {
-            throw ConfigError(reason: "Claude's config file isn't valid JSON, so it was left untouched. (\(errorText(error)))")
+            throw ConfigError(reason: "Claude's settings file has a mistake in it, so Meeting Archive left it alone. Open Claude's Settings, then Developer, to fix or reset it. (\(errorText(error)))")
         }
         guard let object = value.objectValue else {
-            throw ConfigError(reason: "Claude's config file isn't a JSON object, so it was left untouched.")
+            throw ConfigError(reason: "Claude's settings file isn't in the form Claude writes, so Meeting Archive left it alone. Open Claude's Settings, then Developer, to fix or reset it.")
         }
         if let servers = object["mcpServers"], servers.objectValue == nil {
-            throw ConfigError(reason: "\"mcpServers\" in Claude's config file isn't an object, so it was left untouched.")
+            throw ConfigError(reason: "The list of connections in Claude's settings file isn't in the form Claude writes, so Meeting Archive left it alone. Open Claude's Settings, then Developer, to fix or reset it.")
         }
         return object
     }
@@ -104,8 +104,46 @@ public struct ClaudeConfig: Sendable {
             try fm.copyItem(at: configURL, to: backupURL)
         }
         try fm.createDirectory(at: configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Atomic: Claude reading mid-write must see the old file or the new
-        // one, never half of either. Two-space indent is how Claude writes it.
-        try Data((JSONValue.object(object).serialized(indent: 2) + "\n").utf8).write(to: configURL, options: .atomic)
+        // Two-space indent is how Claude writes it.
+        try Self.replace(configURL, with: Data((JSONValue.object(object).serialized(indent: 2) + "\n").utf8))
+    }
+
+    /// Write `data` over `file` in one step, keeping what the user set up.
+    ///
+    /// Atomic (a temporary file renamed into place): Claude reading mid-write
+    /// must see the old file or the new one, never half of either. But
+    /// Foundation's own atomic write makes a NEW file with default
+    /// permissions and renames it over the path, so:
+    /// - a config kept owner-only because other servers' `env` blocks hold
+    ///   API keys became readable by every account on the Mac;
+    /// - a config that is a link into a dotfiles folder was replaced by a
+    ///   plain file, and the two copies drifted apart from then on.
+    /// Here the link's target is what gets replaced, with the mode it had.
+    static func replace(_ file: URL, with data: Data) throws {
+        let fm = FileManager.default
+        let target = file.resolvingSymlinksInPath()
+        let mode = (try? fm.attributesOfItem(atPath: target.path)[.posixPermissions] as? NSNumber)?.uint16Value
+        let temporary = target.deletingLastPathComponent()
+            .appendingPathComponent(".\(target.lastPathComponent).\(UUID().uuidString.prefix(8)).tmp")
+        // Created with its final mode (or owner-only for a new file), never
+        // briefly world-readable.
+        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL, mode_t(mode ?? 0o600))
+        guard fd >= 0 else {
+            throw ConfigError(reason: "Claude's config file couldn't be written: \(String(cString: strerror(errno)))")
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+            // open() applies the umask; this sets the mode exactly.
+            if let mode { try fm.setAttributes([.posixPermissions: NSNumber(value: mode)], ofItemAtPath: temporary.path) }
+            guard rename(temporary.path, target.path) == 0 else {
+                throw ConfigError(reason: "Claude's config file couldn't be replaced: \(String(cString: strerror(errno)))")
+            }
+        } catch {
+            try? fm.removeItem(at: temporary)
+            throw error
+        }
     }
 }

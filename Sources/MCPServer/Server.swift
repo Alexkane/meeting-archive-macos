@@ -29,6 +29,9 @@ struct MCPServer: Sendable {
     /// app's settings while Claude keeps this process running.
     let archiveURL: @Sendable () -> URL
     let refresher: Refresher?
+    /// Sync-on-read through the app, when it is running (see `AppRefresher`).
+    /// Nil for a server with no app (`--db` runs), which only ever uses `refresher`.
+    var viaApp: AppRefresher? = nil
     /// The app's "Fetch new meetings when Claude asks" setting, read per call.
     let refreshEnabled: @Sendable () -> Bool
     /// Where to note what the assistant asked for. Nil for a server with no
@@ -99,7 +102,13 @@ struct MCPServer: Sendable {
         // Sync-on-read: pull recent changes into the archive, then answer from
         // the archive. Never fails the call; a provider that is down just
         // means the answer comes from what is already archived (SPEC §8).
-        if let refresher, refreshEnabled() { await refresher.maybeRefresh(waitingAtMost: Self.refreshWait) }
+        if refresher != nil, refreshEnabled() {
+            // The app does the syncing when it is running: it can read its own
+            // Keychain item without macOS asking anyone. The helper syncs
+            // itself only when there is no app to ask.
+            let outcome = await viaApp?.refresh(waitingAtMost: Self.refreshWait) ?? .appNotRunning
+            if outcome == .appNotRunning { await refresher?.maybeRefresh(waitingAtMost: Self.refreshWait) }
+        }
         do {
             // A fresh read-only connection per call. A long-lived one would keep
             // reading the old file after the app restores a backup or moves the
@@ -113,7 +122,14 @@ struct MCPServer: Sendable {
             }
             activity?.record(tool: name, arguments: arguments, result: data, error: nil)
             // indent=1, as the reference formats tool results.
-            return ["content": [["type": "text", "text": .string(data.serialized(indent: 1))]]]
+            var content: [JSONValue] = [["type": "text", "text": .string(data.serialized(indent: 1))]]
+            // How current the archive is, as a block of its own so the result
+            // keeps its shape (SPEC §8.2). Only where "is there a meeting?" is
+            // the question: get_meeting returns a meeting that is there.
+            if name != "get_meeting", let notes = try? await store.staleness(), !notes.isEmpty {
+                content.append(["type": "text", "text": .string(notes.joined(separator: "\n"))])
+            }
+            return ["content": .array(content)]
         } catch let failure as ToolFailure {
             activity?.record(tool: name, arguments: arguments, result: nil, error: failure.text)
             return Self.failure(failure.text)
@@ -138,8 +154,8 @@ struct MCPServer: Sendable {
 
     private func list(_ store: ArchiveStore, _ a: JSONValue) async throws -> JSONValue {
         let limit = min(max(try Self.integer(a["limit"], default: 50), 1), 200)
-        let rows = try await store.list(from: a["from_date"].flatMap(Self.optionalText),
-                                        to: a["to_date"].flatMap(Self.optionalText),
+        let rows = try await store.list(from: try Self.bound(a, "from_date", end: false),
+                                        to: try Self.bound(a, "to_date", end: true),
                                         attendee: a["attendee"].flatMap(Self.optionalText), limit: limit)
         return .array(rows.map {
             ["id": .string($0.id), "source": .string($0.source), "title": .string($0.title),
@@ -149,7 +165,11 @@ struct MCPServer: Sendable {
 
     private func get(_ store: ArchiveStore, _ a: JSONValue) async throws -> JSONValue {
         let idValue = try Self.required(a, "id")
-        let offset = max(0, try Self.integer(a["transcript_offset"], default: 0))
+        let offset = try Self.integer(a["transcript_offset"], default: 0)
+        // An error in both implementations (SPEC §8). Clamped to zero here and
+        // sliced from the end in the reference, the same call returned the
+        // first page from one server and the last 100 characters from the other.
+        guard offset >= 0 else { throw ToolFailure(text: "transcript_offset must be 0 or more") }
         guard let m = try await store.meeting(id: Self.text(idValue)) else {
             throw ToolFailure(text: "no meeting with id \(Self.pythonRepr(idValue)); "
                               + "use search_meetings or list_meetings to find ids")
@@ -200,6 +220,17 @@ struct MCPServer: Sendable {
         case .number(let n): return n
         default: return value.serialized()
         }
+    }
+
+    /// A date-range argument, or the error the assistant is shown for one
+    /// that is neither a date nor a timestamp (the reference's text).
+    private static func bound(_ arguments: JSONValue, _ key: String, end: Bool) throws -> DateBound? {
+        guard let value = arguments[key], value.isTruthy else { return nil }
+        guard case .string(let text) = value, let bound = DateBound(text, end: end) else {
+            throw ToolFailure(text: "\(key) must be a date like 2026-09-01 or an ISO-8601 timestamp, "
+                              + "not \(pythonRepr(value))")
+        }
+        return bound
     }
 
     /// A filter argument: absent, null or empty all mean "no filter".

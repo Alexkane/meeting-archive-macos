@@ -46,7 +46,7 @@ final class SQLiteDatabase {
     /// SQLite's "copy this buffer now" marker; Swift strings don't outlive the bind call.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(path: String, readOnly: Bool) throws {
+    init(path: String, readOnly: Bool, busyTimeout: Int32 = 5000) throws {
         let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
         let rc = sqlite3_open_v2(path, &handle, flags, nil)
         guard rc == SQLITE_OK else {
@@ -58,7 +58,7 @@ final class SQLiteDatabase {
         // The app, the MCP helper and the CLI are separate processes on one file
         // (MACOS_APP §4). Without a timeout, a write that meets another process's
         // lock fails at once with SQLITE_BUSY instead of waiting its turn.
-        sqlite3_busy_timeout(handle, 5000)
+        sqlite3_busy_timeout(handle, busyTimeout)
     }
 
     deinit { sqlite3_close_v2(handle) }
@@ -137,5 +137,53 @@ final class SQLiteDatabase {
     /// The first column of the first row, for PRAGMAs and counts.
     func scalar(_ sql: String, _ params: [SQLiteValue] = []) throws -> SQLiteValue {
         try run(sql, params).first?.values.first ?? .null
+    }
+
+    /// Replace this database's whole content with `source`'s, in place, using
+    /// SQLite's online backup API with this connection as the destination.
+    ///
+    /// In place is the point. Every other connection to the file (the MCP
+    /// helper's, the CLI's, a second copy of the app) keeps the same file open
+    /// and sees the new content through SQLite's ordinary locking. Renaming a
+    /// new file over the path instead leaves those connections reading and
+    /// writing a file that no longer has a name: their later writes vanish, and
+    /// a writer caught mid-transaction leaves its journal beside the NEW file.
+    ///
+    /// `whileLocked` runs after the exclusive lock on this database is taken and
+    /// before a single page is changed: the one moment a plain file copy of the
+    /// database is guaranteed complete and current. If it throws, nothing is
+    /// changed.
+    func replaceContents(from source: SQLiteDatabase, whileLocked: () throws -> Void = {}) throws {
+        guard let backup = sqlite3_backup_init(handle, "main", source.handle, "main") else {
+            throw error(sqlite3_errcode(handle))
+        }
+        var finished = false
+        defer { if !finished { sqlite3_backup_finish(backup) } }   // abandons the copy; the journal undoes it
+
+        // A step of zero pages copies nothing but does open the destination's
+        // write transaction, and the backup opens it EXCLUSIVE. Retried by
+        // hand: the busy handler covers the lock itself, but a reader that
+        // holds on past it returns BUSY here.
+        var rc = sqlite3_backup_step(backup, 0)
+        var waited = 0.0
+        while (rc == SQLITE_BUSY || rc == SQLITE_LOCKED), waited < 10 {
+            Thread.sleep(forTimeInterval: 0.1)
+            waited += 0.1
+            rc = sqlite3_backup_step(backup, 0)
+        }
+        guard rc == SQLITE_OK else { throw error(rc) }
+        // That a zero-page step takes the lock is how SQLite has always
+        // behaved, not something its documentation promises. If a future
+        // SQLite stops, refuse rather than copy a file others can still write.
+        guard sqlite3_txn_state(handle, "main") == SQLITE_TXN_WRITE else {
+            throw SQLiteError(code: SQLITE_BUSY, message: "couldn't lock the archive to replace it")
+        }
+        try whileLocked()
+
+        rc = sqlite3_backup_step(backup, -1)
+        guard rc == SQLITE_DONE else { throw error(rc) }
+        finished = true
+        rc = sqlite3_backup_finish(backup)
+        guard rc == SQLITE_OK else { throw error(rc) }
     }
 }
