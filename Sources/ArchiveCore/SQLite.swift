@@ -1,0 +1,141 @@
+import Foundation
+import SQLite3
+
+/// An error from SQLite, with its own message.
+public struct SQLiteError: Error, LocalizedError, Equatable {
+    public let code: Int32
+    public let message: String
+    public var errorDescription: String? { message }
+}
+
+enum SQLiteValue: Equatable {
+    case null
+    case integer(Int64)
+    case real(Double)
+    case text(String)
+
+    static func optional(_ s: String?) -> SQLiteValue { s.map(SQLiteValue.text) ?? .null }
+}
+
+struct SQLiteRow {
+    let columns: [String]
+    let values: [SQLiteValue]
+
+    subscript(name: String) -> SQLiteValue {
+        guard let n = columns.firstIndex(of: name) else { return .null }
+        return values[n]
+    }
+
+    func string(_ name: String) -> String? {
+        if case .text(let s) = self[name] { return s }
+        return nil
+    }
+
+    func int(_ name: String) -> Int64 {
+        if case .integer(let n) = self[name] { return n }
+        return 0
+    }
+}
+
+/// The thin SQLite wrapper MACOS_APP.md §2.3 asks for instead of a framework.
+/// Internal on purpose: `ArchiveStore` is the only gateway to the database, so
+/// nothing outside ArchiveCore can run SQL against the archive.
+final class SQLiteDatabase {
+    private var handle: OpaquePointer?
+
+    /// SQLite's "copy this buffer now" marker; Swift strings don't outlive the bind call.
+    private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+    init(path: String, readOnly: Bool) throws {
+        let flags = readOnly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        let rc = sqlite3_open_v2(path, &handle, flags, nil)
+        guard rc == SQLITE_OK else {
+            let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open \(path)"
+            sqlite3_close_v2(handle)
+            handle = nil
+            throw SQLiteError(code: rc, message: message)
+        }
+        // The app, the MCP helper and the CLI are separate processes on one file
+        // (MACOS_APP §4). Without a timeout, a write that meets another process's
+        // lock fails at once with SQLITE_BUSY instead of waiting its turn.
+        sqlite3_busy_timeout(handle, 5000)
+    }
+
+    deinit { sqlite3_close_v2(handle) }
+
+    func close() {
+        sqlite3_close_v2(handle)
+        handle = nil
+    }
+
+    private func error(_ rc: Int32) -> SQLiteError {
+        SQLiteError(code: rc, message: handle.map { String(cString: sqlite3_errmsg($0)) } ?? "database is closed")
+    }
+
+    /// Run one or more statements with no parameters (schema scripts, BEGIN/COMMIT).
+    func exec(_ sql: String) throws {
+        let rc = sqlite3_exec(handle, sql, nil, nil, nil)
+        guard rc == SQLITE_OK else { throw error(rc) }
+    }
+
+    /// Run one statement and return its rows.
+    @discardableResult
+    func run(_ sql: String, _ params: [SQLiteValue] = []) throws -> [SQLiteRow] {
+        var statement: OpaquePointer?
+        var rc = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
+        guard rc == SQLITE_OK else { throw error(rc) }
+        defer { sqlite3_finalize(statement) }
+
+        for (n, value) in params.enumerated() {
+            let index = Int32(n + 1)
+            switch value {
+            case .null: rc = sqlite3_bind_null(statement, index)
+            case .integer(let v): rc = sqlite3_bind_int64(statement, index, v)
+            case .real(let v): rc = sqlite3_bind_double(statement, index, v)
+            case .text(let v):
+                // Bound with an explicit byte length, so text containing a NUL
+                // isn't silently cut at it.
+                let utf8 = Array(v.utf8)
+                rc = utf8.withUnsafeBufferPointer { buffer in
+                    buffer.withMemoryRebound(to: CChar.self) {
+                        sqlite3_bind_text(statement, index, $0.baseAddress, Int32(utf8.count), Self.transient)
+                    }
+                }
+            }
+            guard rc == SQLITE_OK else { throw error(rc) }
+        }
+
+        let count = sqlite3_column_count(statement)
+        let columns = (0..<count).map { String(cString: sqlite3_column_name(statement, $0)) }
+        var rows: [SQLiteRow] = []
+        while true {
+            rc = sqlite3_step(statement)
+            if rc == SQLITE_DONE { break }
+            guard rc == SQLITE_ROW else { throw error(rc) }
+            var values: [SQLiteValue] = []
+            values.reserveCapacity(Int(count))
+            for c in 0..<count {
+                switch sqlite3_column_type(statement, c) {
+                case SQLITE_NULL: values.append(.null)
+                case SQLITE_INTEGER: values.append(.integer(sqlite3_column_int64(statement, c)))
+                case SQLITE_FLOAT: values.append(.real(sqlite3_column_double(statement, c)))
+                default:
+                    let bytes = sqlite3_column_text(statement, c)
+                    let length = Int(sqlite3_column_bytes(statement, c))
+                    if let bytes {
+                        values.append(.text(String(decoding: UnsafeBufferPointer(start: bytes, count: length), as: UTF8.self)))
+                    } else {
+                        values.append(.text(""))
+                    }
+                }
+            }
+            rows.append(SQLiteRow(columns: columns, values: values))
+        }
+        return rows
+    }
+
+    /// The first column of the first row, for PRAGMAs and counts.
+    func scalar(_ sql: String, _ params: [SQLiteValue] = []) throws -> SQLiteValue {
+        try run(sql, params).first?.values.first ?? .null
+    }
+}

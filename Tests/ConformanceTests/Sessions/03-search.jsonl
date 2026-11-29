@@ -1,0 +1,13 @@
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "budget"}}}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "word"}}}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "Q2-roadmap \"unbalanced"}}}
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "\"budget needs\""}}}
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "nothingmatchesthis"}}}
+{"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "---"}}}
+{"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": ""}}}
+{"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "pat OR sam", "limit": 1}}}
+{"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "pat OR sam", "limit": "2"}}}
+{"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "road*"}}}
+{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "title:vendor"}}}
+{"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "ship NOT budget"}}}
+{"jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": {"name": "search_meetings", "arguments": {"query": "what's the starter-tier price?"}}}

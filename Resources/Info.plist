@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Meeting Archive</string>
+	<key>CFBundleDisplayName</key>
+	<string>Meeting Archive</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.kanetechgroup.MeetingArchive</string>
+	<key>CFBundleExecutable</key>
+	<string>MeetingArchive</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<!-- Filled in by scripts/build-app.sh from AppInfo.version. -->
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<!-- A menu-bar app: no Dock icon, no app menu (MACOS_APP.md §4). -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>© 2026 Kane Technology Group</string>
+	<!-- Plain HTTP is allowed to this Mac only. The app's one real endpoint is
+	     Granola over HTTPS; this exists so the failure drills in MACOS_APP.md
+	     §8.5 can point a test home at a stand-in server on 127.0.0.1. -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

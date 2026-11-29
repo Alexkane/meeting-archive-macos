@@ -1,0 +1,11 @@
+.build/
+build/
+*.db
+*.db-journal
+*.csv
+.DS_Store
+.swiftpm/
+# The synthetic fixtures are the only CSVs that belong in git
+!Tests/Fixtures/*.csv
+# The licence signing key. Whoever has it can mint licences.
+license-private-key*.txt
