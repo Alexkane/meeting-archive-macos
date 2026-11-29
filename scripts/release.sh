@@ -13,7 +13,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 DRY_RUN="${DRY_RUN:-0}"
-NOTARY_PROFILE="${NOTARY_PROFILE:-meeting-archive-notary}"
+NOTARY_PROFILE="${NOTARY_PROFILE:-meeting-archive-key}"
 # The licence key every checkout started with. Its private half has sat in a
 # working folder, so nothing sold may be signed against it.
 DEVELOPMENT_KEY="PRnJ62MjIPditg3RModiN6JXpbmvrIrg9w5ZdUZYeKA="
@@ -44,7 +44,7 @@ else
     IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)}"
     [ -n "$IDENTITY" ] || refuse "no Developer ID Application certificate on this Mac. Create one in Xcode: Settings > Accounts > Manage Certificates > + > Developer ID Application."
     xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 \
-        || refuse "no notarization credentials saved as '$NOTARY_PROFILE'. Run: xcrun notarytool store-credentials $NOTARY_PROFILE --apple-id YOUR_APPLE_ID --team-id YOUR_TEAM_ID  (it asks for an app-specific password from account.apple.com)."
+        || refuse "no working notarization credentials saved as '$NOTARY_PROFILE'. docs/RELEASE.md, step 2, says how to save them with an App Store Connect API key."
 fi
 
 if [ "${SKIP_TESTS:-0}" != 1 ]; then
@@ -77,12 +77,17 @@ notarize() {
     local file="$1" out id
     out="$(xcrun notarytool submit "$file" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1)" || true
     echo "$out" | tail -4
-    if ! echo "$out" | grep -q "status: Accepted"; then
-        id="$(echo "$out" | sed -n 's/^ *id: //p' | head -1)"
-        [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" || true
-        echo "release.sh: Apple did not accept $(basename "$file")" >&2
-        exit 1
-    fi
+    # A pattern match, not `echo | grep -q`: under pipefail a grep that stops
+    # reading at its first match can make the echo fail, which would read as
+    # "not accepted" for an upload Apple had in fact accepted.
+    case "$out" in
+        *"status: Accepted"*) ;;
+        *)
+            id="$(printf '%s\n' "$out" | sed -n 's/^ *id: //p' | head -1 || true)"
+            if [ -n "$id" ]; then xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" || true; fi
+            echo "release.sh: Apple did not accept $(basename "$file")" >&2
+            exit 1 ;;
+    esac
 }
 
 if [ "$DRY_RUN" != 1 ]; then
@@ -96,7 +101,16 @@ if [ "$DRY_RUN" != 1 ]; then
 fi
 
 # --- the disk image ---------------------------------------------------------
-DMG="build/Meeting Archive $VERSION$([ "$DRY_RUN" = 1 ] && echo ' dry run').dmg"
+# An `if`, not `$( [ … ] && echo … )` inside the assignment: an assignment takes
+# the exit status of its command substitution, so in a real run (where the test
+# is false) that form made `set -e` end the script here, silently, straight
+# after the app had been notarized. The rehearsal never saw it, because in a
+# dry run the test is true. (The same form inside an argument to `say` or
+# `echo`, as elsewhere in this script, is harmless: there the command's own
+# status is what counts.)
+SUFFIX=""
+if [ "$DRY_RUN" = 1 ]; then SUFFIX=" dry run"; fi
+DMG="build/Meeting Archive $VERSION$SUFFIX.dmg"
 say "disk image"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT

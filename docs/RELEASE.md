@@ -21,11 +21,24 @@ A line starting `Developer ID Application:` is what is needed. `Apple Developmen
 
 ### 2. Credentials for notarization
 
+Use an App Store Connect API key. (An app-specific password also works with `notarytool`, but any change to the Apple Account password revokes it without warning, and its prompt hides what is pasted. Both cost an afternoon here.)
+
+1. In App Store Connect: Users and Access > Integrations > App Store Connect API > Team Keys > **+**. Name it, give it **Developer** access, Generate.
+2. Note the **Issuer ID** above the table and the **Key ID** in the new row, and Download the key. It downloads once only, as `AuthKey_KEYID.p8`.
+3. Keep the file where Apple's tools expect it, readable only by you, and save the credentials under the name the release script uses:
+
 ```sh
-xcrun notarytool store-credentials meeting-archive-notary --apple-id YOUR_APPLE_ID --team-id YOUR_TEAM_ID
+mkdir -p ~/.appstoreconnect/private_keys
+mv ~/Downloads/AuthKey_KEYID.p8 ~/.appstoreconnect/private_keys/
+chmod 600 ~/.appstoreconnect/private_keys/AuthKey_KEYID.p8
+xcrun notarytool store-credentials meeting-archive-key \
+    --key ~/.appstoreconnect/private_keys/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER_ID
+xcrun notarytool history --keychain-profile meeting-archive-key   # must answer, not 401
 ```
 
-It asks for an app-specific password, made at account.apple.com under Sign-In and Security. The password is saved in the Keychain under that profile name; the release script only ever names the profile.
+Save under a name that has never held other credentials: storing a key over a profile that held an Apple ID and password left the old, revoked password in use.
+
+If Apple answers `403: a required agreement is missing or has expired`, the account has an agreement that is not in effect. Check both places: developer.apple.com/account > Agreements, and App Store Connect > Business, where every row must say Active.
 
 ### 3. A production licence key
 
