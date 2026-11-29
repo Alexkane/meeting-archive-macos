@@ -94,7 +94,8 @@ signal(SIGPIPE, SIG_IGN)
 // Only when the app chose the archive (no --db): that is how an assistant the
 // app set up starts the helper. A run pointed at an explicit file is a script
 // or a test and has no business writing into the app's own records.
-let activity = fixedArchive != nil ? nil : ActivityRecorder(log: ActivityLog(url: environment.activityLogURL))
+let activity = fixedArchive != nil || !environment.activityLogEnabled
+    ? nil : ActivityRecorder(log: ActivityLog(url: environment.activityLogURL))
 
 // If the app has stopped without being asked to, bring it back (see
 // KeepRunning). Only for a helper the app set up, like the activity log.

@@ -2,6 +2,8 @@
 
 The native macOS version of [meeting-archive](https://github.com/Alexkane/meeting-archive): a menu-bar app that keeps every meeting in one SQLite file you own, serves it to Claude, and backs it up off the machine.
 
+The source is public so that what the app says about privacy can be checked, not just believed: it is free software under the [GPL-3.0](LICENSE). See [Licence](#licence).
+
 What it must be is defined in the reference repository, not here:
 
 - `MACOS_APP.md` is the brief (what to build, how it should feel).
@@ -63,14 +65,14 @@ What the app says about privacy is written from what the code does:
 - A new archive, every backup and the activity log are created readable by their owner only (mode 600). An archive that already exists keeps the permissions it has.
 - Two things do put meeting text somewhere else, and the app says so in place instead of claiming otherwise: a backup folder inside a synced drive (setup and Settings name the service, e.g. "Google Drive syncs this folder, so Google Drive will hold a copy too"), and an assistant, which receives whatever it reads. **Settings → Privacy** lists all of it for this Mac as it is set up.
 
-The helper keeps a log of every interaction an assistant has with it: when, which client, what it searched, listed or read, and how much came back; never the content. It is JSON Lines at `~/Library/Application Support/Meeting Archive/assistant-activity.jsonl`, shown in **Settings → Assistant**, and it is a file of its own and not a table in the archive, because the archive's schema is shared with the CLI and the helper opens the archive read-only. A helper run with an explicit `--db` (a script, or these tests) writes no log.
+The helper keeps a log of every interaction an assistant has with it: when, which client, what it searched, listed or read, and how much came back; never the content. It is JSON Lines at `~/Library/Application Support/Meeting Archive/assistant-activity.jsonl` (SPEC §8.1), the same file the Python CLI's server writes since 0.6.0, so **Settings → Assistant** shows what an assistant asked whichever of the two served it. A conformance test runs every recorded session through both servers and requires the two logs to match line for line. It is a file of its own and not a table in the archive, because the archive's schema is shared with the CLI and the helper opens the archive read-only. A helper run with an explicit `--db` (a script, or these tests) writes no log.
 
 ## Build, test, run
 
 Needs Xcode 16 or later (Swift 6) and, for the conformance tests, a checkout of the reference repository beside this one (`../meeting-archive`, or set `MEETING_ARCHIVE_REFERENCE`) with Python 3.10+.
 
 ```sh
-make test      # 117 tests: unit + conformance against the Python reference
+make test      # 119 tests: unit + conformance against the Python reference
 make app       # build/Meeting Archive.app (ad-hoc signed)
 make preview   # open the real app at first-run setup, in a throwaway home (preview-dark for dark mode)
 make tour      # drive the real setup flow in a throwaway home; pictures in build/tour
@@ -160,3 +162,17 @@ The key built in now is a **development key** (its private half is `license-priv
 - **Encrypted backups.** A backup is a plain gzip of the archive. In a synced folder that is readable by the sync service; the app says so, but does not yet offer to encrypt.
 - **`MACOS_APP.md` is behind.** The brief in the reference repository still describes the earlier six-step setup and look.
 - **Granola without an API key.** Keys need Granola's Business or Enterprise plan; anyone else cannot connect, and the app can only say so.
+
+## Licence
+
+Copyright (C) 2026 Alex Kane.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3, as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. The full text is in [LICENSE](LICENSE).
+
+Two things follow from that, said plainly:
+
+- **You may build it yourself and use it without paying.** The trial and licence key in the app apply to the signed builds that are sold, which is how the work is paid for. Nothing in the GPL obliges you to buy one.
+- **If you distribute a version of it, you must publish your source under the same licence.**
+
+The Python tool in [meeting-archive](https://github.com/Alexkane/meeting-archive) is separate and stays under the MIT licence.
+

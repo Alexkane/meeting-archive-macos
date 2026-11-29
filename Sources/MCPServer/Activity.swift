@@ -44,7 +44,10 @@ final class ActivityRecorder: @unchecked Sendable {   // `client` is guarded by 
             entry.meetingID = argument("id")
             entry.title = result?.text("title")
             // Code points, the unit the tool itself pages in.
-            entry.characters = result?.text("transcript").map { $0.unicodeScalars.count }
+            // `stringValue`, not `text(_:)`: the latter treats an empty string
+            // as absent, and a page past the end of a transcript is a real
+            // answer of zero characters (SPEC §8.1; the Python server says 0).
+            entry.characters = result?["transcript"]?.stringValue.map { $0.unicodeScalars.count }
         }
         try? log.append(entry)
     }

@@ -84,6 +84,13 @@ enum Reference {
         // real Application Support. With a throwaway home a broken rule has
         // nowhere real to write.
         env["MEETING_ARCHIVE_HOME"] = scratch.appendingPathComponent("home").path
+        // The Python server logs wherever this says (SPEC §8.1) and knows
+        // nothing of MEETING_ARCHIVE_HOME, so it needs its own fence. Left
+        // alone when the test supplies a home, because then the log's default
+        // place inside that home is the thing under test.
+        if environment["MEETING_ARCHIVE_HOME"] == nil {
+            env["MEETING_ARCHIVE_ACTIVITY_LOG"] = scratch.appendingPathComponent("activity.jsonl").path
+        }
         for (key, value) in environment { env[key] = value }
         process.environment = env
         process.standardInput = try FileHandle(forReadingFrom: files[0])
@@ -395,6 +402,62 @@ struct MCPConformance {
         let log = home.appendingPathComponent("Library/Application Support/Meeting Archive/assistant-activity.jsonl")
         let mode = (try FileManager.default.attributesOfItem(atPath: log.path)[.posixPermissions] as? NSNumber)?.intValue
         #expect(mode == 0o600)
+    }
+
+    /// SPEC §8.1 on both sides: the Python server and this helper, given the
+    /// same session over the same archive, must write the same record, since
+    /// they share one log file and the app shows whatever either wrote.
+    @Test func bothImplementationsWriteTheSameRecord() async throws {
+        try Reference.require()
+        let folder = try Reference.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let db = try await Reference.pythonGolden(in: folder).db
+        // Every recorded session, end to end: the handshake, the errors, and
+        // the searches, lists and reads, awkward arguments included.
+        let session = try ["01-handshake", "02-errors", "03-search", "04-list", "05-get"].map {
+            try String(contentsOf: Reference.sessions.appendingPathComponent("\($0).jsonl"), encoding: .utf8)
+        }.joined()
+
+        let pythonLog = folder.appendingPathComponent("python.jsonl")
+        let python = try await Reference.run(
+            URL(fileURLWithPath: "/usr/bin/env"), ["python3", "-m", "meeting_archive.cli", "--db", db.path, "mcp"],
+            stdin: session,
+            environment: ["PYTHONPATH": Reference.repo.appendingPathComponent("src").path,
+                          "MEETING_ARCHIVE_ACTIVITY_LOG": pythonLog.path])
+        #expect(python.status == 0, "\(python.stderr)")
+
+        // The helper logs only for the archive the app chose, so give it a home
+        // whose archive is a copy of the same file.
+        let home = folder.appendingPathComponent("home")
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("MeetingArchive"), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: db, to: home.appendingPathComponent("MeetingArchive/meetings.db"))
+        let swiftLog = folder.appendingPathComponent("swift.jsonl")
+        let swift = try await Reference.run(Reference.helper, [], stdin: session,
+                                            environment: ["MEETING_ARCHIVE_HOME": home.path,
+                                                          "MEETING_ARCHIVE_ACTIVITY_LOG": swiftLog.path])
+        #expect(swift.status == 0, "\(swift.stderr)")
+
+        // Identical but for the clock.
+        func record(_ url: URL) throws -> [String] {
+            try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map { line in
+                line.replacingOccurrences(of: #""at": "[^"]*""#, with: #""at": """#, options: .regularExpression)
+            }
+        }
+        let fromPython = try record(pythonLog), fromSwift = try record(swiftLog)
+        #expect(fromPython.count > 30)   // the sessions really were recorded, not skipped
+        #expect(fromSwift == fromPython)
+        // And each can read what the other wrote.
+        #expect(ActivityLog(url: pythonLog).entries(limit: 1000).count == fromPython.count)
+    }
+
+    /// The switch in SPEC §8.1: an empty MEETING_ARCHIVE_ACTIVITY_LOG means no log.
+    @Test func anEmptySettingTurnsTheLogOff() async throws {
+        let home = try Reference.temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let out = try await Reference.run(Reference.helper, ["--refresh", "granola"], stdin: Self.session,
+                                          environment: ["MEETING_ARCHIVE_HOME": home.path, "MEETING_ARCHIVE_ACTIVITY_LOG": ""])
+        #expect(out.status == 0)
+        #expect(logLines(home).isEmpty)
     }
 
     /// A run pointed at an explicit file is a script or one of these tests,

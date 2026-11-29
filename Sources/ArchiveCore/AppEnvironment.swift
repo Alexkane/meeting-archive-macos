@@ -58,8 +58,16 @@ public struct AppEnvironment: Sendable {
     /// app's own data rather than beside the archive: the archive's folder is
     /// the user's to copy and share, and this file names what they searched for.
     public var activityLogURL: URL {
-        home.appendingPathComponent("Library/Application Support/Meeting Archive/assistant-activity.jsonl")
+        // SPEC §8.1: the same variable the CLI honours, so one setting moves
+        // (or, when empty, turns off) the log for both.
+        if let override = variables["MEETING_ARCHIVE_ACTIVITY_LOG"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return home.appendingPathComponent("Library/Application Support/Meeting Archive/assistant-activity.jsonl")
     }
+
+    /// False when `MEETING_ARCHIVE_ACTIVITY_LOG` is set to an empty string (SPEC §8.1).
+    public var activityLogEnabled: Bool { variables["MEETING_ARCHIVE_ACTIVITY_LOG"] != "" }
 
     /// The CLI's nightly launchd job, if the user installed it (MACOS_APP §6.6).
     public var cliNightlyPlistURL: URL {
