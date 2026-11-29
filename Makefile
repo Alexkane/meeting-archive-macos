@@ -4,8 +4,9 @@
 # make preview    open the real app, from first-run setup, in a throwaway home
 # make preview-dark   the same in dark mode
 # make measure    memory and processor cost of app, helper and backup on a 3,000-meeting archive (~4 min)
+# make release    the notarized DMG that goes on the website (docs/RELEASE.md); DRY_RUN=1 to rehearse
 # make mcpb       build/Meeting Archive.mcpb, the file Claude installs with a double-click (untested in Claude)
-.PHONY: test app tour preview preview-dark measure mcpb clean
+.PHONY: test app tour preview preview-dark measure mcpb release clean
 
 test:
 	swift build --build-tests
@@ -48,6 +49,9 @@ preview-dark:
 
 measure: app
 	@scripts/measure.sh
+
+release:
+	@scripts/release.sh
 
 mcpb: app
 	@python3 scripts/make-mcpb.py "build/Meeting Archive.app" "build/Meeting Archive.mcpb"

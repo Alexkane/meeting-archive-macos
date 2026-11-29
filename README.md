@@ -76,6 +76,7 @@ make test      # 119 tests: unit + conformance against the Python reference
 make app       # build/Meeting Archive.app (ad-hoc signed)
 make preview   # open the real app at first-run setup, in a throwaway home (preview-dark for dark mode)
 make tour      # drive the real setup flow in a throwaway home; pictures in build/tour
+make release   # the notarized disk image that gets published; see docs/RELEASE.md
 ```
 
 `make app` produces a working app for this Mac. To run it for real, move it to `/Applications` and open it; setup takes it from there.
@@ -152,10 +153,9 @@ The key built in now is a **development key** (its private half is `license-priv
 
 ## Not done
 
-- **Developer ID signing and notarization** (`MACOS_APP.md` §9). Builds are ad-hoc signed: fine on this Mac, but macOS asks again for Keychain access after every rebuild, and Gatekeeper will refuse the app on other Macs. `SIGN_IDENTITY="Developer ID Application: …" make app` signs properly; notarization and the DMG are not scripted.
+- **A real release.** `make release` builds, signs, notarizes and packages a universal disk image, and has been rehearsed end to end with `DRY_RUN=1` (both architectures run, the image mounts, the signature verifies). The parts that need Apple, the Developer ID signature and notarization, have not run: see [docs/RELEASE.md](docs/RELEASE.md) for what they need.
 - **A store.** There is nowhere to buy a licence yet.
 - **Hand-run failure drills** (§8.5) against real Granola, real Google Drive and real Claude. The equivalents were run against stand-ins.
-- **Universal binary.** The build is for the host architecture.
 - **Reopening the app from the helper, and the login item.** Both are refused in a test home, so the decision is tested (`KeepingTheAppRunning`) but the `open` and the registration with macOS have not been run.
 - **The first full sync's memory.** A sync fetches every changed meeting before it writes (SPEC: one transaction per run), so connecting a note-taker with years of history holds that history in memory once. Not measured.
 - **The Restart Claude button against a real Claude.** In a test home the app refuses to touch other apps, so the button's code path (quit, wait, reopen) has not been run. Everything after it, Claude's handshake turning the page to "connected", was run with a stand-in client.
