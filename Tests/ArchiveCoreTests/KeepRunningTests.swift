@@ -92,16 +92,29 @@ private final class FakeTime: @unchecked Sendable {
 extension SyncOnReadNeverKeepsTheAssistantWaiting {
     /// What a Keychain prompt does: the call that builds the source simply
     /// doesn't return. The limit has to hold anyway.
+    ///
+    /// The bound is "well before the blocked call returns", not "within 0.2 s
+    /// plus a little". This test runs beside 160 others, and on GitHub's
+    /// three-core machines their database work keeps the async threads busy:
+    /// the answer took 0.78 s and 1.88 s there with nothing blocked at all,
+    /// so a tight bound measured the machine's queue, not this code. A
+    /// five-second block with a four-second bound still fails if the answer
+    /// waits for the blocked call, which is what it caught before the key
+    /// read was moved off the async threads (`Refresher.offThePool`): run
+    /// alone with those threads cut to one
+    /// (LIBDISPATCH_COOPERATIVE_POOL_STRICT=1), the answer then waited the
+    /// whole block.
     @Test func aSourceThatBlocksBeforeItEvenStartsDoesNotHoldUpTheAnswer() async throws {
         let scratch = try Scratch()
         let url = scratch.file("m.db")
+        let block: TimeInterval = 5
         let refresher = Refresher(archiveURL: { url }, sources: [{
-            Thread.sleep(forTimeInterval: 1.0)
+            Thread.sleep(forTimeInterval: block)
             throw LiveSourceError.noGranolaKey
         }], minInterval: 300)
         let started = Date()
         #expect(await refresher.maybeRefresh(waitingAtMost: 0.2) == ["refresh still running"])
-        #expect(Date().timeIntervalSince(started) < 0.7)
+        #expect(Date().timeIntervalSince(started) < block - 1)
         while await refresher.isRunning { try await Task.sleep(nanoseconds: 20_000_000) }
     }
 }
