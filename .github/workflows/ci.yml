@@ -1,5 +1,8 @@
-# Build and test on every push, on the oldest macOS the app supports as well as
-# the newest. The developer's own Mac only ever proves the newest.
+# Build and test on every push, on the oldest and the newest macOS that GitHub
+# hosts. The app's minimum is macOS 14, but GitHub has retired its macOS 14
+# machines (a job asking for one is cancelled the moment it starts), so 14 is
+# covered only by the compiler, which refuses any API newer than the package's
+# deployment target. Nothing here RUNS on macOS 14.
 name: CI
 on: [push, pull_request]
 
@@ -10,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false          # a failure on one macOS says nothing about the other
       matrix:
-        os: [macos-14, macos-15]
+        os: [macos-15, macos-26]
     steps:
       - uses: actions/checkout@v4
 
