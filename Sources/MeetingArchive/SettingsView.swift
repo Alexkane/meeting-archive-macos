@@ -15,7 +15,10 @@ struct SettingsView: View {
             ClaudeTab().tabItem { Label("Assistant", systemImage: "text.bubble") }.tag(SettingsTab.claude)
             PrivacyTab().tabItem { Label("Privacy", systemImage: "hand.raised") }.tag(SettingsTab.privacy)
             GeneralTab().tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
-            LicenseTab().tabItem { Label("Licence", systemImage: "checkmark.seal") }.tag(SettingsTab.license)
+            // Bought from the App Store there is no key to enter or remove.
+            if !syncer.environment.isAppStoreBuild {
+                LicenseTab().tabItem { Label("Licence", systemImage: "checkmark.seal") }.tag(SettingsTab.license)
+            }
         }
         .frame(width: 560)
         .task { await syncer.refresh() }
@@ -345,7 +348,8 @@ private struct BackupsTab: View {
 
     private func chooseFolder() {
         guard let folder = Panels.chooseFolder(prompt: "Back Up Here", message: "Choose a folder for your backups.",
-                                               start: syncer.backupFolder.map { URL(fileURLWithPath: $0) }) else { return }
+                                               start: syncer.backupFolder.map { URL(fileURLWithPath: $0) }
+                                                   ?? syncer.environment.cloudStorageURL) else { return }
         do {
             try syncer.setBackupFolder(folder)
             folderProblem = nil
@@ -393,7 +397,7 @@ private struct ClaudeTab: View {
                 StatusRow(tone: tone, text: status)
                 // Only when there is something to press: an empty row in a
                 // form reads as a control that failed to load.
-                if action != nil || (needsRestart && syncer.canDriveOtherApps) {
+                if action != nil || (needsRestart && syncer.canRestartOtherApps) {
                     HStack {
                         if let action {
                             Button(action) {
@@ -401,13 +405,15 @@ private struct ClaudeTab: View {
                                     try syncer.connectClaude()
                                     connectedAt = Date()
                                     problem = nil
+                                } catch is FolderAccess.Cancelled {
+                                    problem = nil
                                 } catch {
                                     problem = errorText(error)
                                 }
                             }
                             .disabled(syncer.isTranslocated)
                         }
-                        if needsRestart, syncer.canDriveOtherApps {
+                        if needsRestart, syncer.canRestartOtherApps {
                             Button(syncer.claudeRunning ? "Restart Claude" : "Open Claude") {
                                 Task {
                                     problem = await syncer.restartClaude() ? nil
@@ -421,7 +427,9 @@ private struct ClaudeTab: View {
                     ResultLine(system: true, ok: false, text: "Move Meeting Archive into your Applications folder first. From where it is now, its location changes every time it opens.")
                 }
                 if needsRestart {
-                    Text("Claude reads its settings when it opens. Restart it to finish connecting.")
+                    Text(syncer.canRestartOtherApps
+                         ? "Claude reads its settings when it opens. Restart it to finish connecting."
+                         : "Claude reads its settings when it opens. Quit Claude (⌘Q) and open it again to finish connecting.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -606,7 +614,9 @@ private struct PrivacyTab: View {
                 fact("Granola", granola)
                 fact("Backups", backups)
                 fact("Assistant", assistant)
-                fact("Nothing else", "No analytics, no crash reports and no update checks. A licence key is checked on this Mac, not online.")
+                fact("Nothing else", syncer.environment.isAppStoreBuild
+                     ? "No analytics and no crash reports of its own. Purchases and updates are handled by the Mac App Store."
+                     : "No analytics, no crash reports and no update checks. A licence key is checked on this Mac, not online.")
             } header: {
                 Text("What leaves this Mac")
             } footer: {
@@ -698,11 +708,15 @@ private struct GeneralTab: View {
                 }
                 HStack {
                     Button("Reveal in Finder") { Panels.reveal(syncer.archiveURL.path) }
-                    Button("Move…") { moveArchive() }
+                    // In the App Store build the archive must stay where the
+                    // helper Claude starts can reach it (`AppEnvironment.shared`).
+                    if !syncer.environment.isAppStoreBuild { Button("Move…") { moveArchive() } }
                 }
                 if let archiveProblem { ResultLine(system: true, ok: false, text: archiveProblem) }
             } footer: {
-                Text("One file with every meeting. It's yours: you can copy it or move it, other tools can open it, and removing this app doesn't remove it.")
+                Text(syncer.environment.isAppStoreBuild
+                     ? "One file with every meeting, in Meeting Archive's own folder so Claude can reach it. It's yours: you can copy it, other tools can open it, and Backups → Restore takes an archive from the command-line version too."
+                     : "One file with every meeting. It's yours: you can copy it or move it, other tools can open it, and removing this app doesn't remove it.")
             }
             Section {
                 Toggle("Keep Meeting Archive running", isOn: Binding(
@@ -802,6 +816,8 @@ private struct LicenseTab: View {
         Form {
             Section {
                 switch syncer.entitlement {
+                case .appStore:
+                    StatusRow(tone: .good, text: "Bought from the Mac App Store. Thank you.")
                 case .licensed(let license):
                     StatusRow(tone: .good, text: "Licensed to \(license.email). Thank you.")
                 case .trial(let days):

@@ -469,6 +469,9 @@ struct CloudFolder: Equatable {
     /// The first cloud drive under ~/Library/CloudStorage, where macOS mounts
     /// Google Drive, Dropbox, OneDrive and Box (MACOS_APP §5.1, step 4).
     static func detect(_ environment: AppEnvironment) -> CloudFolder? {
+        // The App Store build can't look in another folder until the user
+        // has picked it; setup then opens the Open panel there instead.
+        guard !environment.sandboxed else { return nil }
         let root = environment.cloudStorageURL
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [])
             .filter { !$0.hasPrefix(".") }.sorted()
@@ -500,11 +503,11 @@ struct CloudFolder: Equatable {
 
 @MainActor
 enum Panels {
-    static func chooseFolder(prompt: String, message: String, start: URL? = nil) -> URL? {
+    static func chooseFolder(prompt: String, message: String, start: URL? = nil, canCreate: Bool = true) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.canCreateDirectories = true
+        panel.canCreateDirectories = canCreate
         panel.prompt = prompt
         panel.message = message
         panel.directoryURL = start

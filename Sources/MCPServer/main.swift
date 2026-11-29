@@ -70,11 +70,16 @@ if !refreshNames.isEmpty {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         _ = try ArchiveStore(url: url)
         let names = refreshNames
-        refresher = Refresher(
+        // Not in the App Store build. There the helper is a separate sandboxed
+        // program: it may not read the app's Keychain item, nor reach Granola
+        // (it has no network permission). It asks the app to sync instead
+        // (`viaApp` below) and, with the app closed, answers from the archive,
+        // telling the assistant when that is behind (SPEC 8.2).
+        if !environment.sandboxed { refresher = Refresher(
             archiveURL: archiveURL,
             sources: names.map { name in { try LiveSources.make(name, environment: environment, whileSomeoneWaits: true) } },
             minInterval: refreshInterval,
-            log: { log($0) })
+            log: { log($0) }) }
     } catch {
         // An archive from a newer version still opens read-only (SPEC §2.3), so
         // keep answering from it; just don't try to write.
@@ -103,10 +108,11 @@ if fixedArchive == nil {
     KeepRunning.reopenAppIfNeeded(environment: environment, helperPath: Bundle.main.executablePath ?? CommandLine.arguments[0])
 }
 
+let wantsRefresh = !refreshNames.isEmpty
 let server = MCPServer(archiveURL: archiveURL, refresher: refresher,
                        // Only a helper the app set up has an app to ask. One
                        // pointed at an explicit file syncs itself, as the CLI does.
-                       viaApp: fixedArchive == nil
+                       viaApp: fixedArchive == nil && wantsRefresh
                            ? AppRefresher.live(environment: environment, archiveURL: archiveURL,
                                                minInterval: refreshInterval)
                            : nil,

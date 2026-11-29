@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Linked into the helper binary itself (Package.swift, -sectcreate __TEXT
+     __info_plist): a bare command-line tool has no bundle to hold one. The App
+     Sandbox names a tool's container from CFBundleIdentifier here, not from
+     the code signature, and without it a sandboxed helper stops at launch
+     (EXC_BREAKPOINT in libsecinit, its container looked up as "(null)").
+     Harmless in the unsandboxed direct download. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.kanetechgroup.MeetingArchive.mcp</string>
+	<key>CFBundleName</key>
+	<string>meeting-archive-mcp</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+</dict>
+</plist>

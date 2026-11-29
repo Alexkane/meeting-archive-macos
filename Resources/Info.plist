@@ -28,6 +28,11 @@
 	<true/>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
+	<!-- The only encryption is the system's HTTPS to Granola, which export
+	     rules exempt. Saying so here answers App Store Connect's export
+	     compliance question for every upload. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>NSHumanReadableCopyright</key>
 	<string>© 2026 Kane Technology Group</string>
 	<!-- Plain HTTP is allowed to this Mac only. The app's one real endpoint is

@@ -5,6 +5,9 @@
 #   SIGN_IDENTITY="Developer ID Application: …" scripts/build-app.sh
 #   ARCHS="arm64 x86_64" scripts/build-app.sh    universal (Apple silicon and Intel)
 #   DISTRIBUTION=1 scripts/build-app.sh          as shipped: no test-only allowances
+#   STORE=1 scripts/build-app.sh                 the Mac App Store build: sandboxed
+#                                                (Resources/AppStore/), with
+#                                                PROFILE=<.provisionprofile> embedded
 #
 # scripts/release.sh sets all three and goes on to notarize and package.
 #
@@ -42,7 +45,11 @@ cp "$BIN/meeting-archive-mcp" "$APP/Contents/Helpers/"
 # One source for the version: AppInfo.version, which the helper also reports.
 VERSION="$(sed -n 's/.*static let version = "\(.*\)"/\1/p' Sources/ArchiveCore/AppEnvironment.swift)"
 [ -n "$VERSION" ] || { echo "couldn't read AppInfo.version" >&2; exit 1; }
-sed "s/__VERSION__/$VERSION/g" Resources/Info.plist > "$APP/Contents/Info.plist"
+# BUILD is the build number, which the App Store requires to grow with every
+# upload of the same version. The commit count grows with every commit.
+BUILD="${BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+sed -e "s/<string>__VERSION__<\/string>\(.*\)$/<string>$VERSION<\/string>\1/" Resources/Info.plist > "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD" "$APP/Contents/Info.plist"
 # The plist lets the app speak plain HTTP to this Mac, for the stand-in Granola
 # that tests use. A shipped build has no use for that, and an app that promises
 # to talk only to Granola over HTTPS shouldn't carry an exception saying otherwise.
@@ -63,8 +70,29 @@ cp build/AppIcon.icns "$APP/Contents/Resources/"
 # (and the build would need the network).
 TIMESTAMP=()
 [ "$IDENTITY" = "-" ] || TIMESTAMP=(--timestamp)
-codesign --force --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} --sign "$IDENTITY" "$APP/Contents/Helpers/meeting-archive-mcp"
-codesign --force --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} --sign "$IDENTITY" "$APP"
+HELPER_FLAGS=() APP_FLAGS=()
+if [ "${STORE:-0}" = 1 ]; then
+    # The sandbox needs a real signature: macOS ties the shared App Group
+    # folder to the team in it, and an ad-hoc build has no team.
+    [ "$IDENTITY" != "-" ] || { echo "STORE=1 needs SIGN_IDENTITY (an Apple Distribution or Apple Development certificate)" >&2; exit 1; }
+    # The helper's own identifier names its sandbox container. Without it the
+    # container would be called after the file, meeting-archive-mcp.
+    HELPER_FLAGS=(--identifier "com.kanetechgroup.MeetingArchive.mcp" --entitlements Resources/AppStore/Helper.entitlements)
+    APP_FLAGS=(--entitlements Resources/AppStore/MeetingArchive.entitlements)
+    if [ -n "${PROFILE:-}" ]; then
+        # The App Store's provisioning profile says which team and app this is.
+        # Its entitlements must then be in the signature too, or upload refuses
+        # the app: the application identifier and the team.
+        cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+        ENT="build/MeetingArchive.store.entitlements"
+        cp Resources/AppStore/MeetingArchive.entitlements "$ENT"
+        /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string 5H57QN2QSF.com.kanetechgroup.MeetingArchive" "$ENT"
+        /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string 5H57QN2QSF" "$ENT"
+        APP_FLAGS=(--entitlements "$ENT")
+    fi
+fi
+codesign --force --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} ${HELPER_FLAGS[@]+"${HELPER_FLAGS[@]}"} --sign "$IDENTITY" "$APP/Contents/Helpers/meeting-archive-mcp"
+codesign --force --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} ${APP_FLAGS[@]+"${APP_FLAGS[@]}"} --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 
-echo "built $APP ($VERSION, signed: $([ "$IDENTITY" = "-" ] && echo ad-hoc || echo "$IDENTITY"))"
+echo "built $APP ($VERSION build $BUILD$([ "${STORE:-0}" = 1 ] && echo ", App Store"), signed: $([ "$IDENTITY" = "-" ] && echo ad-hoc || echo "$IDENTITY"))"

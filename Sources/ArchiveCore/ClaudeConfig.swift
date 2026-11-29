@@ -24,6 +24,7 @@ public struct ClaudeConfig: Sendable {
 
     public struct ConfigError: Error, LocalizedError, Equatable {
         public let reason: String
+        public init(reason: String) { self.reason = reason }
         public var errorDescription: String? { reason }
     }
 

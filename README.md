@@ -15,9 +15,14 @@ What it must be is defined in the reference repository, not here:
 
 - **macOS 14 Sonoma or later**, so the last three releases: 14, 15 Sequoia and 26 Tahoe.
 - **Apple silicon and Intel**, in one download.
-- **Checked on every change, not once.** Each push builds the app and runs all 165 tests on macOS 15 and on macOS 26, then builds the universal app as a release would and runs both its Apple silicon and its Intel half through a real session (`.github/workflows/ci.yml`).
+- **Checked on every change, not once.** Each push builds the app and runs all 171 tests on macOS 15 and on macOS 26, then builds the universal app as a release would and runs both its Apple silicon and its Intel half through a real session (`.github/workflows/ci.yml`).
 - **Not yet run on macOS 14.** It is the version the app is built for, and nothing in the code needs a later one, but GitHub has retired its macOS 14 machines and nobody has opened the app on one. Until someone has, "runs on 14" is a claim, not a result.
 - **Alongside the free command-line version.** The app and the [Python CLI](https://github.com/Alexkane/meeting-archive) read and write the same archive file at the same time. A test suite runs recorded sessions through both and requires their replies to match byte for byte, in a time zone far from UTC.
+
+## Two ways to get it
+
+- **Direct download**: a notarized disk image (`make release`, [docs/RELEASE.md](docs/RELEASE.md)), with a 14-day trial and a licence key.
+- **Mac App Store**: the same code, sandboxed, as a paid download (`make store`). What the sandbox changes, what is left to do in the Apple account, and the listing and review text are in [docs/APP_STORE.md](docs/APP_STORE.md). Its privacy policy is [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Design
 
@@ -82,7 +87,7 @@ The helper keeps a log of every interaction an assistant has with it: when, whic
 Needs Xcode 16 or later (Swift 6) and, for the conformance tests, a checkout of the reference repository beside this one (`../meeting-archive`, or set `MEETING_ARCHIVE_REFERENCE`) with Python 3.10+.
 
 ```sh
-make test      # 165 tests: unit + conformance against the Python reference
+make test      # 171 tests: unit + conformance against the Python reference
 make app       # build/Meeting Archive.app (ad-hoc signed)
 make preview   # open the real app at first-run setup, in a throwaway home (preview-dark for dark mode)
 make tour      # drive the real setup flow in a throwaway home; pictures in build/tour

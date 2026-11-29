@@ -28,6 +28,10 @@ public struct AppRefresher: Sendable {
         return base + "." + String(hash, radix: 16)
     }
 
+    /// The setting through which the app tells a sandboxed helper whether a
+    /// Granola key is saved (it can't look in the Keychain itself).
+    public static let keySavedKey = "granolaKeySaved"
+
     public enum Outcome: Equatable, Sendable {
         /// The app isn't running: the caller should sync itself.
         case appNotRunning
@@ -76,7 +80,11 @@ public struct AppRefresher: Sendable {
         return AppRefresher(
             minInterval: minInterval,
             appRunning: { AppPresence.isHeld(at: AppPresence.url(environment)) },
-            hasKey: { Credentials.store(for: environment).hasGranolaKey() },
+            hasKey: {
+                environment.sandboxed
+                    ? AppSettings(environment: environment).defaults.bool(forKey: keySavedKey)
+                    : Credentials.store(for: environment).hasGranolaKey()
+            },
             latestRun: { ArchiveStore.latestRun(source: "granola", at: archiveURL()) },
             post: {
                 // deliverImmediately: a menu-bar app is never "active", and

@@ -11,7 +11,8 @@ public final class AppPresence: @unchecked Sendable {   // the descriptor is set
     private let descriptor: Int32
 
     public static func url(_ environment: AppEnvironment = .current) -> URL {
-        environment.home.appendingPathComponent("Library/Application Support/Meeting Archive/app.lock")
+        // `shared`: in the App Store build the helper can see only the App Group folder.
+        environment.shared.appendingPathComponent("Library/Application Support/Meeting Archive/app.lock")
     }
 
     public enum Claim {

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The App Store build's MCP helper (Contents/Helpers/meeting-archive-mcp).
+     Claude starts it, not the app, so it can't inherit the app's sandbox
+     (com.apple.security.inherit makes a tool started by any other program
+     crash at launch): it has a sandbox of its own, with as little in it as
+     reading the shared folder needs. No network: it never reaches Granola,
+     it asks the app to (ArchiveCore/AppRefresh.swift). -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>5H57QN2QSF.com.kanetechgroup.MeetingArchive</string>
+	</array>
+</dict>
+</plist>

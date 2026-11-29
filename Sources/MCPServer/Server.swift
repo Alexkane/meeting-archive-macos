@@ -102,7 +102,7 @@ struct MCPServer: Sendable {
         // Sync-on-read: pull recent changes into the archive, then answer from
         // the archive. Never fails the call; a provider that is down just
         // means the answer comes from what is already archived (SPEC §8).
-        if refresher != nil, refreshEnabled() {
+        if refresher != nil || viaApp != nil, refreshEnabled() {
             // The app does the syncing when it is running: it can read its own
             // Keychain item without macOS asking anyone. The helper syncs
             // itself only when there is no app to ask.

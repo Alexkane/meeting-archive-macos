@@ -16,7 +16,13 @@ let package = Package(
     targets: [
         // No third-party dependencies (MACOS_APP.md §2.3): system SQLite only.
         .target(name: "ArchiveCore", linkerSettings: [.linkedLibrary("sqlite3")]),
-        .executableTarget(name: "MCPServer", dependencies: ["ArchiveCore"]),
+        // The helper carries its own Info.plist inside the binary: see the
+        // comment in Resources/Helper-Info.plist for why the sandbox needs it.
+        .executableTarget(
+            name: "MCPServer", dependencies: ["ArchiveCore"],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+                                           "-Xlinker", Context.packageDirectory + "/Resources/Helper-Info.plist"])]
+        ),
         .executableTarget(name: "MeetingArchive", dependencies: ["ArchiveCore"]),
         // For the seller: makes signing keys and issues licence keys. Never bundled.
         .executableTarget(name: "LicenseTool", dependencies: ["ArchiveCore"]),

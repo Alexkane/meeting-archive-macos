@@ -6,7 +6,9 @@
 # make measure    memory and processor cost of app, helper and backup on a 3,000-meeting archive (~4 min)
 # make release    the notarized DMG that goes on the website (docs/RELEASE.md); DRY_RUN=1 to rehearse
 # make mcpb       build/Meeting Archive.mcpb, the file Claude installs with a double-click (untested in Claude)
-.PHONY: test app tour preview preview-dark measure mcpb release clean
+# make store      the Mac App Store package (docs/APP_STORE.md); UPLOAD=1 to send it
+# make store-drill    the sandboxed App Store build, run end to end on this Mac with a stand-in Granola
+.PHONY: test app tour preview preview-dark measure mcpb release store store-drill clean
 
 test:
 	swift build --build-tests
@@ -52,6 +54,13 @@ measure: app
 
 release:
 	@scripts/release.sh
+
+store:
+	@scripts/store.sh
+
+store-drill:
+	@DRY_RUN=1 scripts/store.sh
+	@scripts/store-drill.sh
 
 mcpb: app
 	@python3 scripts/make-mcpb.py "build/Meeting Archive.app" "build/Meeting Archive.mcpb"

@@ -40,6 +40,8 @@ struct OnboardingView: View {
     @State private var archiveFolder = AppEnvironment.current.defaultArchiveURL.deletingLastPathComponent()
     @State private var found: [SourceStats]?
     @State private var archiveProblem: String?
+    @State private var archiveImported = false
+    @State private var archiveImportResult: String?
 
     // Granola
     @State private var key = ""
@@ -184,7 +186,15 @@ struct OnboardingView: View {
                 // Only before the archive is in use. Changed after Begin, the
                 // meetings already copied would be left behind in the first
                 // folder; moving it later is in Settings → General, which copies.
-                if furthest == .welcome {
+                if syncer.environment.isAppStoreBuild {
+                    // The App Store build keeps the archive in its own folder
+                    // (`AppEnvironment.shared`). What it can do is take in the
+                    // command-line version's, once.
+                    if (found?.reduce(0) { $0 + $1.meetings } ?? 0) == 0, !archiveImported {
+                        Button("Used the command-line version? Bring its archive in…") { importCLIArchive() }
+                            .buttonStyle(QuietButtonStyle(size: 12))
+                    }
+                } else if furthest == .welcome {
                     Button("Choose another folder…") {
                         if let folder = Panels.chooseFolder(prompt: "Use This Folder",
                                                             message: "Choose where to keep your archive.") {
@@ -193,6 +203,10 @@ struct OnboardingView: View {
                     }
                     .buttonStyle(QuietButtonStyle(size: 12))
                 }
+            }
+            if let archiveImportResult {
+                Text(archiveImportResult).font(.serif(size: 12)).foregroundStyle(Brand.ink.opacity(0.78))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             MarginNote("Setup", "About a minute. Every step can be skipped, and changed later in Settings.")
         case .granola:
@@ -232,6 +246,31 @@ struct OnboardingView: View {
             .lineSpacing(3.5)
             .foregroundStyle(Brand.ink)
             .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// App Store build: take in `~/MeetingArchive/meetings.db` (or any archive
+    /// the user picks). The archive is created here, as Begin would.
+    private func importCLIArchive() {
+        guard let file = Panels.chooseFile(prompt: "Bring In",
+                                           message: "Choose the command-line version's archive, meetings.db. It is copied in; the original stays where it is.",
+                                           extensions: ["db"],
+                                           start: syncer.environment.realHome.appendingPathComponent("MeetingArchive"))
+        else { return }
+        guard syncer.useArchive(folder: archiveFolder) else {
+            archiveProblem = syncer.archiveError ?? "The archive couldn't be opened."
+            return
+        }
+        Task {
+            do {
+                let count = try await syncer.importArchive(from: file)
+                archiveImported = true
+                archiveImportResult = "\(Format.count(count, "meeting")) brought in from the command-line version."
+                archiveProblem = nil
+                found = await syncer.peek(at: syncer.archiveURL)
+            } catch {
+                archiveProblem = "That archive couldn't be brought in. \(errorText(error))"
+            }
+        }
     }
 
     /// "Found 95 meetings from Jamie." — the CLI's archive, picked up with no migration.
@@ -418,17 +457,19 @@ struct OnboardingView: View {
                     paragraph("Claude isn't installed on this Mac. You can connect it at any time in Settings → Assistant.")
                 }
             case .offer:
-                paragraph(syncer.canDriveOtherApps
+                paragraph(syncer.canRestartOtherApps
                     ? "One click adds Meeting Archive to Claude's settings and \(syncer.claudeRunning ? "restarts" : "opens") Claude, which is when it takes effect. Nothing else in the settings is changed, and a copy of the file is kept first."
+                    : syncer.environment.isAppStoreBuild
+                    ? "One click adds Meeting Archive to Claude's settings. macOS first asks you to allow that: click Allow. Nothing else in the settings is changed, and a copy of the file is kept first."
                     : "One click adds Meeting Archive to Claude's settings. Nothing else in them is changed, and a copy of the file is kept first.")
                 if case .otherCommand = syncer.claudeStatus {
                     paragraph("Claude currently uses the command-line version. Connecting switches it to this app; both read the same archive.")
                 }
             case .needsRestart:
                 ResultLine(ok: true, text: "Added to Claude's settings.")
-                paragraph(syncer.canDriveOtherApps
+                paragraph(syncer.canRestartOtherApps
                     ? "Claude reads its settings when it opens, so one restart finishes the job."
-                    : "Claude reads its settings when it opens. Restart Claude to finish.")
+                    : "Claude reads its settings when it opens. Quit Claude (⌘Q) and open it again to finish; this page will say when it has connected.")
             case .waiting:
                 ResultLine(ok: true, text: "Added to Claude's settings.")
                 HStack(spacing: 8) {
@@ -589,7 +630,11 @@ struct OnboardingView: View {
     }
 
     private func chooseBackupFolder() {
-        guard let folder = Panels.chooseFolder(prompt: "Back Up Here", message: "Choose a folder for your backups.")
+        // Opened at the cloud drives: the App Store build can't find them by
+        // itself (`CloudFolder.detect`), and that is where a copy away from
+        // this Mac comes from.
+        guard let folder = Panels.chooseFolder(prompt: "Back Up Here", message: "Choose a folder for your backups.",
+                                               start: syncer.environment.cloudStorageURL)
         else { return }
         backupTarget = CloudFolder(display: Format.path(folder.path), url: folder)
     }
@@ -685,7 +730,7 @@ struct OnboardingView: View {
         case .claude:
             switch claudePhase {
             case .offer: return true
-            case .needsRestart: return syncer.canDriveOtherApps
+            case .needsRestart: return syncer.canRestartOtherApps
             default: return false
             }
         case .backups: return !backupFinished
@@ -706,7 +751,7 @@ struct OnboardingView: View {
         case .granola: return usesSavedKey ? "Use Saved Key" : "Connect"
         case .claude:
             if claudePhase == .offer {
-                guard syncer.canDriveOtherApps else { return "Connect Claude" }
+                guard syncer.canRestartOtherApps else { return "Connect Claude" }
                 return syncer.claudeRunning ? "Connect and Restart Claude" : "Connect and Open Claude"
             }
             return syncer.claudeRunning ? "Restart Claude" : "Open Claude"
@@ -756,13 +801,15 @@ struct OnboardingView: View {
                     try syncer.connectClaude()
                     claudeConnectedAt = Date()
                     claudeProblem = nil
+                } catch is FolderAccess.Cancelled {
+                    return
                 } catch {
                     claudeProblem = errorText(error)
                     return
                 }
                 // One click, not two: the settings only take effect when
                 // Claude starts, and the button said it would restart it.
-                guard syncer.canDriveOtherApps else { return }
+                guard syncer.canRestartOtherApps else { return }
             }
             restartPressedAt = Date()
             Task {

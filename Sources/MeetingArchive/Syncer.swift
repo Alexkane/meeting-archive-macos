@@ -144,6 +144,7 @@ final class Syncer {
     /// locked login keychain froze the menu-bar icon at login.
     private func touchTrial() {
         entitlement = settings.entitlement()
+        guard !environment.isAppStoreBuild else { return }   // bought outright: no trial clock
         let environment = environment, settings = settings
         Task {
             await Task.detached { TrialAnchor(environment: environment).touch(settings) }.value
@@ -411,6 +412,14 @@ final class Syncer {
     }
 
     /// nil clears it.
+    /// Whether a key is saved, written where the helper can read it. In the
+    /// App Store build the helper can't look in the Keychain (it is a
+    /// different program in a different sandbox), and it needs to know
+    /// whether asking the app for a sync would do anything.
+    private func noteKeySaved(_ saved: Bool) {
+        settings.defaults.set(saved, forKey: AppRefresher.keySavedKey)
+    }
+
     private func setKeyRejected(_ why: String?) {
         granolaKeyRejected = why != nil
         granolaKeyProblem = why
@@ -511,6 +520,9 @@ final class Syncer {
     // MARK: - Backups
 
     func setBackupFolder(_ url: URL) throws {
+        // In the App Store build the Open panel's permission is for this
+        // launch only; saved, it lets tonight's backup in.
+        FolderAccess.remember(url, for: .backups, settings: settings)
         // Created once, here, when the user chooses it. Scheduled backups never
         // create it: see ArchiveStore.backup.
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -537,7 +549,9 @@ final class Syncer {
         setBusyPulse()
         settings.set(Date(), for: Key.lastBackupAttempt)
         do {
-            let snapshot = try await store.backup(to: URL(fileURLWithPath: folder), retention: settings.retention)
+            let snapshot = try await FolderAccess.with(.backups, settings: settings) {
+                try await store.backup(to: URL(fileURLWithPath: folder), retention: settings.retention)
+            }
             let size = (try? FileManager.default.attributesOfItem(atPath: snapshot.path)[.size] as? NSNumber)?.int64Value
             settings.set(Date(), for: Key.lastBackupSuccess)
             settings.defaults.set(size ?? 0, forKey: Key.lastBackupSize)
@@ -557,6 +571,23 @@ final class Syncer {
         let restored = try await store.restore(from: snapshot)
         await refresh()
         return restored
+    }
+
+    /// Bring in the command-line version's archive (App Store build, where the
+    /// archive lives in the app's own folder). Only into an archive with no
+    /// meetings yet: it replaces the content, it doesn't merge. Returns how
+    /// many meetings came in.
+    func importArchive(from file: URL) async throws -> Int {
+        guard let store else { throw ArchiveError.readOnly }
+        guard try await store.meetingCount() == 0 else {
+            throw ArchiveError.backupFailed("Your archive already has meetings, so it was left as it is. To replace it, use Settings → Backups → Restore from a Backup.")
+        }
+        let restored = try await store.restore(from: file)
+        // The archive it replaced was empty: a safety copy of nothing would
+        // only puzzle someone who finds it.
+        if restored.previousMeetings == 0 { try? FileManager.default.removeItem(at: restored.safetyCopy) }
+        await refresh()
+        return restored.meetings
     }
 
     // MARK: - Archive location
@@ -617,7 +648,9 @@ final class Syncer {
     }
 
     func refreshClaude(autoRepair: Bool) {
-        claudeStatus = claudeConfig.status(claudeInstalled: claudeInstalled)
+        claudeStatus = FolderAccess.with(.claude, settings: settings) {
+            claudeConfig.status(claudeInstalled: claudeInstalled)
+        }
         // Apps get moved. Repair the path silently, but only for someone who
         // connected Claude through this app before (MACOS_APP §6.3): never
         // write to Claude's config uninvited.
@@ -627,12 +660,30 @@ final class Syncer {
         // otherwise took Claude over from the copy in Applications, and when
         // the download was deleted Claude's tools stopped working.
         if autoRepair, settings.hasConnectedClaude, !isTranslocated, case .pathOutOfDate(let command) = claudeStatus,
-           !FileManager.default.fileExists(atPath: command) {
-            try? connectClaude()
+           !FileManager.default.fileExists(atPath: command), FolderAccess.has(.claude, settings: settings) {
+            try? FolderAccess.with(.claude, settings: settings) { try connectClaudeNow() }
         }
     }
 
+    /// In the App Store build, asks once for permission to Claude's settings
+    /// folder first; throws `FolderAccess.Cancelled` if the user declines.
     func connectClaude() throws {
+        if !FolderAccess.has(.claude, settings: settings) {
+            let folder = environment.claudeConfigURL.deletingLastPathComponent()
+            guard let chosen = Panels.chooseFolder(
+                prompt: "Allow",
+                message: "To add itself to Claude's settings, Meeting Archive needs your permission for this folder. Click Allow.",
+                start: folder, canCreate: false)
+            else { throw FolderAccess.Cancelled() }
+            guard chosen.resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path else {
+                throw ClaudeConfig.ConfigError(reason: "That isn't Claude's settings folder, so nothing was changed. Try again and click Allow without choosing another folder.")
+            }
+            FolderAccess.remember(chosen, for: .claude, settings: settings)
+        }
+        try FolderAccess.with(.claude, settings: settings) { try connectClaudeNow() }
+    }
+
+    private func connectClaudeNow() throws {
         try claudeConfig.connect()
         settings.hasConnectedClaude = true
         claudeStatus = claudeConfig.status(claudeInstalled: claudeInstalled)
@@ -665,6 +716,11 @@ final class Syncer {
     /// quit the Claude someone is in the middle of using.
     var canDriveOtherApps: Bool { !environment.usesTestHome }
 
+    /// Quitting another app takes an Apple event, which the App Store build's
+    /// sandbox does not allow (only with an exception Apple rarely grants).
+    /// There the user is asked to restart Claude instead.
+    var canRestartOtherApps: Bool { canDriveOtherApps && !environment.sandboxed }
+
     var claudeRunning: Bool {
         canDriveOtherApps && !NSRunningApplication.runningApplications(withBundleIdentifier: Self.claudeBundleID).isEmpty
     }
@@ -679,7 +735,7 @@ final class Syncer {
     /// wait for a connection that can't come.
     @discardableResult
     func restartClaude() async -> Bool {
-        guard canDriveOtherApps else { return false }
+        guard canRestartOtherApps else { return false }
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: Self.claudeBundleID)
         running.forEach { _ = $0.terminate() }
         // Opening it while the old process is still exiting just brings the
@@ -761,6 +817,7 @@ final class Syncer {
         if let store, let stats = try? await store.stats() { sources = stats }
         if let store, let weeks = try? await store.meetingsPerWeek() { weeklyMeetings = weeks }
         granolaConnected = await hasGranolaKey()
+        noteKeySaved(granolaConnected)
         entitlement = settings.entitlement()
         backupFolder = settings.backupFolder
         lastBackup = Schedule.plausible(settings.date(Key.lastBackupSuccess))

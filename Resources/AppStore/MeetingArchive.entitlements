@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The App Store build's menu-bar app. Each permission is here for one reason;
+     App Review asks about every one, and an unneeded one is a reason to reject. -->
+<plist version="1.0">
+<dict>
+	<!-- Every Mac App Store app runs in the App Sandbox. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Granola's API, the one server the app talks to. -->
+	<key>com.apple.security.network.client</key>
+	<true/>
+	<!-- The folder the app shares with its helper: the archive, settings,
+	     activity log and the "app is running" lock (AppEnvironment.shared). -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>5H57QN2QSF.com.kanetechgroup.MeetingArchive</string>
+	</array>
+	<!-- Folders the user picks in an Open panel: the backup folder, Claude's
+	     settings folder, a Jamie export, an archive to restore or bring in. -->
+	<key>com.apple.security.files.user-selected.read-write</key>
+	<true/>
+	<!-- Keeping that permission across launches, so tonight's backup can run. -->
+	<key>com.apple.security.files.bookmarks.app-scope</key>
+	<true/>
+</dict>
+</plist>

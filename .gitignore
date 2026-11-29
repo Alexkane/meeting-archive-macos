@@ -7,5 +7,7 @@ build/
 .swiftpm/
 # The synthetic fixtures are the only CSVs that belong in git
 !Tests/Fixtures/*.csv
+# ...and the copy App Review is given to try the app without a Granola key
+!docs/review/sample-jamie-export.csv
 # The licence signing key. Whoever has it can mint licences.
 license-private-key*.txt

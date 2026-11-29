@@ -115,6 +115,10 @@ extension Data {
 /// What the app may do right now. The single question the rest of the app asks.
 public enum Entitlement: Sendable, Equatable {
     case licensed(License)
+    /// Bought from the Mac App Store, which is a paid download: having the
+    /// app at all means it was paid for, and Apple keeps the record. No key,
+    /// no trial (the App Store has none for a paid app).
+    case appStore
     case trial(daysLeft: Int)
     case expired
 
@@ -157,7 +161,8 @@ extension AppSettings {
     /// this too (it reads the same defaults), which is how sync-on-read pauses
     /// along with the app's own syncing.
     public func entitlement(now: Date = Date()) -> Entitlement {
-        Entitlement.evaluate(licenseKey: licenseKey, trialStarted: date(LicenseKey.trialStarted),
+        if isAppStoreBuild { return .appStore }
+        return Entitlement.evaluate(licenseKey: licenseKey, trialStarted: date(LicenseKey.trialStarted),
                              lastSeen: date(LicenseKey.lastSeen), now: now)
     }
 }
