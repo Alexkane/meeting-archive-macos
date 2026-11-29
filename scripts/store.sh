@@ -30,6 +30,23 @@ VERSION="$(sed -n 's/.*static let version = "\(.*\)"/\1/p' Sources/ArchiveCore/A
 PKG="build/MeetingArchive-$VERSION.pkg"
 
 say() { printf '\n== %s\n' "$*"; }
+# Tag the commit a shipped build was made from: v<version>+<build>, semantic
+# versioning's notation for build metadata (v1.0.0+13). Every build that
+# reaches Apple gets one, refused or not, so any build in App Store Connect
+# or a customer's hands can be traced to its source. Annotated, with what
+# happened to it; pushed, so the tag outlives this Mac.
+tag_build() {
+    local tag="v$VERSION+$1" what="$2"
+    if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+        echo "tag $tag already exists"
+        return 0
+    fi
+    git tag -a "$tag" -m "Meeting Archive $VERSION build $1: $what" \
+        && git push -q origin "refs/tags/$tag" \
+        && echo "tagged $(git rev-parse --short HEAD) as $tag" \
+        || echo "store.sh: couldn't tag or push $tag; tag it by hand: git tag -a '$tag' && git push origin '$tag'" >&2
+}
+
 refuse() { printf '\nstore.sh: %s\n' "$*" >&2; exit 1; }
 # The SHA-1 of the first valid identity whose name starts with $1. By hash,
 # not name: during a renewal two certificates share a name, and codesign
@@ -105,6 +122,8 @@ if [ "$UPLOAD" = 1 ]; then
     xcrun altool --validate-app -f "$PKG" -t macos --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
     say "uploading"
     xcrun altool --upload-app -f "$PKG" -t macos --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+    tag_build "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")" \
+        "uploaded to App Store Connect $(date -u +%Y-%m-%dT%H:%MZ)"
     echo "Uploaded. It appears in App Store Connect → TestFlight → macOS once Apple has processed it (usually 10–30 minutes)."
 else
     echo "Built $PKG. UPLOAD=1 sends it to App Store Connect."
