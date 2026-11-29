@@ -1,0 +1,50 @@
+# Build and test on every push, on the oldest macOS the app supports as well as
+# the newest. The developer's own Mac only ever proves the newest.
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false          # a failure on one macOS says nothing about the other
+      matrix:
+        os: [macos-14, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The conformance tests run the same inputs through the Python reference
+      # and through this code, and fail (not skip) when the reference is absent.
+      - uses: actions/checkout@v4
+        with:
+          repository: Alexkane/meeting-archive
+          path: reference
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Package.swift needs Swift 6. The runner's default Xcode can be older
+      # than its newest installed one, so pick the newest explicitly.
+      - name: Select the newest Xcode
+        run: |
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+          swift --version
+          sw_vers
+
+      - name: Test
+        env:
+          MEETING_ARCHIVE_REFERENCE: ${{ github.workspace }}/reference
+        run: swift test
+
+      # Everything a release does except Apple's part: a universal build, the
+      # distribution Info.plist, an ad-hoc signature and the disk image.
+      - name: Rehearse the release
+        run: DRY_RUN=1 SKIP_TESTS=1 scripts/release.sh
+
+      - name: Both architectures run
+        run: |
+          helper="build/Meeting Archive.app/Contents/Helpers/meeting-archive-mcp"
+          lipo -archs "$helper"
+          "$helper" --version
