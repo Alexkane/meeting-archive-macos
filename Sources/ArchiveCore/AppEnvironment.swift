@@ -4,7 +4,7 @@ import Security
 public enum AppInfo {
     /// The app's version. scripts/build-app.sh reads this line to fill in
     /// Info.plist, and the MCP helper reports it as `serverInfo.version`.
-    public static let version = "1.0.0"
+    public static let version = "1.2.0"
     public static let bundleID = "com.kanetechgroup.MeetingArchive"
     public static let name = "Meeting Archive"
     /// The App Group the Mac App Store build's app and helper share

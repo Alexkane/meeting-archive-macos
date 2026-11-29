@@ -131,6 +131,11 @@ final class Syncer {
             MainActor.assumeIsolated { Syncer.shared.systemIsShuttingDown = true }
         }
         touchTrial()
+        if environment.sandboxed {
+            // A sandboxed app may use its iCloud folder only after asking for
+            // it in this launch; asked now, well before any backup is due.
+            Task { _ = await CloudFolder.ubiquityContainer() }
+        }
         guard onboardingComplete else { return }   // nothing is created before the user says where
         openArchive()
         startSchedule()
@@ -240,11 +245,18 @@ final class Syncer {
         return true
     }
 
-    func finishOnboarding() {
+    /// `openAtLogin` is the user's answer to setup's last question. It is the
+    /// whole "Keep running" setting: opening at login, and being reopened by
+    /// an assistant if the app stops. Both run code without the user starting
+    /// it, so both wait for a yes.
+    func finishOnboarding(openAtLogin: Bool) {
         settings.onboardingComplete = true
         onboardingComplete = true
-        LoginItem.setEnabled(settings.keepRunning)   // on by default, said in the finish text (MACOS_APP §5.1)
+        settings.keepRunning = openAtLogin
+        keepRunning = openAtLogin
+        LoginItem.setEnabled(openAtLogin)
         loginState = LoginItem.state
+        settings.defaults.set(loginState == .on, forKey: "loginItemWasOn")
         Notifier.requestPermission()
         startSchedule()
         refreshClaude(autoRepair: false)
@@ -304,6 +316,7 @@ final class Syncer {
         let lastSync = Schedule.plausible(settings.date(Key.lastSyncAttempt), now: now) ?? .distantPast
         if now.timeIntervalSince(lastSync) >= Double(settings.syncEveryHours) * 3600 { syncNow() }
         if backupDue(now) { backUpNow(manual: false) }
+        else if latestCopyDue(now) { refreshLatestCopy() }
         Task { await refresh() }
     }
 
@@ -321,6 +334,40 @@ final class Syncer {
         // folder that is gone.
         let lastAttempt = Schedule.plausible(settings.date(Key.lastBackupAttempt), now: now) ?? .distantPast
         return lastAttempt < boundary || now.timeIntervalSince(lastAttempt) >= 3600
+    }
+
+    private enum LatestKey {
+        /// When the archive last gained or changed a meeting.
+        static let changed = "archiveChangedAt"
+        /// When the rolling latest copy was last attempted.
+        static let copied = "latestCopyAt"
+    }
+
+    /// Note that the archive changed, so the rolling copy follows within the hour.
+    private func noteArchiveChanged() {
+        settings.set(Date(), for: LatestKey.changed)
+    }
+
+    private func latestCopyDue(_ now: Date) -> Bool {
+        guard settings.backupFolder != nil, entitlement.allowsSync, backupTask == nil else { return false }
+        return Schedule.latestCopyDue(changed: Schedule.plausible(settings.date(LatestKey.changed), now: now),
+                                      lastCopy: Schedule.plausible(settings.date(LatestKey.copied), now: now), now: now)
+    }
+
+    /// Replace `meetings-latest.db.gz` in the backup folder, quietly: no
+    /// pulse, no problem raised on failure. The nightly backup is the one
+    /// that reports a folder that has gone; this one only keeps the cloud
+    /// close behind between nights.
+    private func refreshLatestCopy() {
+        guard backupTask == nil, let store, let folder = settings.backupFolder else { return }
+        settings.set(Date(), for: LatestKey.copied)
+        let settings = settings, retention = settings.retention
+        backupTask = Task {
+            _ = try? await FolderAccess.with(.backups, settings: settings) {
+                try await store.backup(to: URL(fileURLWithPath: folder), retention: retention, latest: true)
+            }
+            backupTask = nil
+        }
     }
 
     private func setBusyPulse() {
@@ -383,6 +430,7 @@ final class Syncer {
             let client = GranolaClient(apiKey: key, baseURL: environment.granolaBaseURL)
             let result = try await store.incrementalSync(GranolaAPIAdapter(client: client), full: full)
             lastSyncSkipped = result.skipped.count
+            if result.inserted + result.updated > 0 { noteArchiveChanged() }
             if generation == keyGeneration { setKeyRejected(nil) }
             setLastSyncError(nil)
         } catch {
@@ -506,6 +554,7 @@ final class Syncer {
     func importJamie(_ url: URL, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> SyncResult {
         guard let store else { throw ArchiveError.readOnly }
         let result = try await store.sync(from: JamieCSVAdapter(export: JamieExport(url: url)), progress: progress)
+        if result.inserted + result.updated > 0 { noteArchiveChanged() }
         await refresh()
         return result
     }
@@ -554,6 +603,8 @@ final class Syncer {
             }
             let size = (try? FileManager.default.attributesOfItem(atPath: snapshot.path)[.size] as? NSNumber)?.int64Value
             settings.set(Date(), for: Key.lastBackupSuccess)
+            // The dated copy just made is newer than the rolling one.
+            settings.set(Date(), for: LatestKey.copied)
             settings.defaults.set(size ?? 0, forKey: Key.lastBackupSize)
             settings.defaults.removeObject(forKey: Key.lastBackupError)
         } catch {
@@ -569,6 +620,7 @@ final class Syncer {
     func restore(from snapshot: URL) async throws -> ArchiveStore.Restored {
         guard let store else { throw ArchiveError.readOnly }
         let restored = try await store.restore(from: snapshot)
+        noteArchiveChanged()
         await refresh()
         return restored
     }
@@ -586,6 +638,7 @@ final class Syncer {
         // The archive it replaced was empty: a safety copy of nothing would
         // only puzzle someone who finds it.
         if restored.previousMeetings == 0 { try? FileManager.default.removeItem(at: restored.safetyCopy) }
+        noteArchiveChanged()
         await refresh()
         return restored.meetings
     }

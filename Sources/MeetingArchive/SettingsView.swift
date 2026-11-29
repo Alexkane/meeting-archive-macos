@@ -298,7 +298,7 @@ private struct BackupsTab: View {
                         .disabled(syncer.backupFolder == nil)
                 }
             } footer: {
-                Text("Every night a copy of your archive is checked, compressed and saved here. Pick a folder a cloud service syncs, so a copy exists away from this Mac.")
+                Text("A checked copy of your archive is saved here within the hour of any change, and a dated one every night. Pick a folder a cloud service syncs, so a copy exists away from this Mac.")
             }
             Section {
                 Stepper("Daily copies: \(retention.daily)", value: $retention.daily, in: 1...60)
@@ -652,9 +652,9 @@ private struct PrivacyTab: View {
     private var backups: String {
         guard let folder = syncer.backupFolder else { return "Off. No copies are made." }
         if let service = CloudService.name(forPath: folder) {
-            return "A copy is written every night to \(Format.path(folder)). \(service) syncs that folder, so \(service) holds those copies too."
+            return "A copy is written to \(Format.path(folder)) within the hour of any change, and a dated one every night. \(service) syncs that folder, so \(service) holds those copies too."
         }
-        return "A copy is written every night to \(Format.path(folder)), and nowhere else."
+        return "A copy is written to \(Format.path(folder)) within the hour of any change, and a dated one every night. and nowhere else."
     }
 
     private var meetings: String {

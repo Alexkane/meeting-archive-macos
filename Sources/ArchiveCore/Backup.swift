@@ -20,9 +20,14 @@ extension ArchiveStore {
     ///   folder is gone (Google Drive not running, folder deleted) creating it
     ///   would quietly write backups to a local folder nothing syncs. That must
     ///   be a visible failure instead (MACOS_APP §6.2).
+    ///
+    /// - `latest`: write `<stem>-latest.db.gz`, replacing the previous one, and
+    ///   prune nothing. The app refreshes it within the hour of any change,
+    ///   so the cloud is never far behind; the dated nightly snapshots are the
+    ///   history. Pruning's pattern never matches it, in either implementation.
     @discardableResult
     public func backup(to destination: URL, retention: Retention = .standard, compress: Bool = true,
-                       createDestination: Bool = false, now: Timestamp = .now()) throws -> URL {
+                       createDestination: Bool = false, now: Timestamp = .now(), latest: Bool = false) throws -> URL {
         let fm = FileManager.default
         var isDirectory: ObjCBool = false
         if !fm.fileExists(atPath: destination.path, isDirectory: &isDirectory) {
@@ -42,7 +47,7 @@ extension ArchiveStore {
         Self.sweepAbandoned(in: destination, stem: stem)
 
         let stamp = now.snapshotStamp
-        let name = "\(stem)-\(stamp).db" + (compress ? ".gz" : "")
+        let name = "\(stem)-\(latest ? Self.latestTag : stamp).db" + (compress ? ".gz" : "")
         // Unique per run, not per second: two backups started in the same
         // second (the nightly one and a click on "Back Up Now", or the app and
         // the CLI) would otherwise each delete the other's half-made file.
@@ -79,6 +84,7 @@ extension ArchiveStore {
         let target = destination.appendingPathComponent(name)
         try Self.moveIntoPlace(ready, to: target)
         Self.flush(destination)   // the rename itself, so the new name survives a power cut
+        if latest { return target }
 
         // Prune only after the new snapshot is in place, and only our own files.
         let existing = Self.snapshots(in: destination, stem: stem)
@@ -265,6 +271,30 @@ extension ArchiveStore {
                   now.timeIntervalSince(modified) > age else { continue }
             try? fm.removeItem(at: file)
         }
+    }
+
+    /// The name part of the rolling copy: `meetings-latest.db.gz`.
+    public static let latestTag = "latest"
+
+    /// A backup found in a folder, and when it was made.
+    public struct FoundBackup: Sendable, Equatable {
+        public let url: URL
+        public let date: Date
+    }
+
+    /// The most recent backup of the archive named `stem` in `folder`: a dated
+    /// snapshot (dated by its name) or the rolling latest copy (dated by when
+    /// it was written), whichever is newer. For a new Mac's setup, which
+    /// offers to bring it back.
+    public nonisolated static func newestBackup(in folder: URL, stem: String) -> FoundBackup? {
+        var found = snapshots(in: folder, stem: stem).map { FoundBackup(url: $0.key, date: $0.value.date) }
+        for name in ["\(stem)-\(latestTag).db.gz", "\(stem)-\(latestTag).db"] {
+            let url = folder.appendingPathComponent(name)
+            if let date = try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date {
+                found.append(FoundBackup(url: url, date: date))
+            }
+        }
+        return found.max { $0.date < $1.date }
     }
 
     /// Snapshots of the archive named `stem` in `folder`, with the time in each name.

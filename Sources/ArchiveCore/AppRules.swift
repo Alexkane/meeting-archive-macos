@@ -52,6 +52,23 @@ public enum Schedule {
     }
 }
 
+extension Schedule {
+    /// Whether the rolling latest copy is due: the archive has changed since
+    /// the last one, and that was at least `interval` ago. So a busy day
+    /// costs one copy an hour, a quiet one none, and the copy in the cloud
+    /// is never more than about an hour behind.
+    ///
+    /// `lastCopy` is the last *attempt*: a copy that failed (the drive is
+    /// offline) is not retried every minute, only after the next change, and
+    /// the nightly backup still reports a folder that is gone.
+    public static func latestCopyDue(changed: Date?, lastCopy: Date?, now: Date = Date(),
+                                     interval: TimeInterval = 3600) -> Bool {
+        guard let changed else { return false }
+        let last = lastCopy ?? .distantPast
+        return changed > last && now.timeIntervalSince(last) >= interval
+    }
+}
+
 extension Health {
     /// Whether "Granola hasn't synced" should be showing.
     ///

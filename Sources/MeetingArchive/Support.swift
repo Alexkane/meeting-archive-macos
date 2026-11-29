@@ -247,8 +247,11 @@ enum Format {
     }
 
     /// A path with the home folder shown as ~.
+    /// A folder as a person names it: "iCloud Drive › Meeting Archive ›
+    /// Backups", not "~/Library/Mobile Documents/iCloud~com~kane…".
     static func path(_ path: String) -> String {
-        (path as NSString).abbreviatingWithTildeInPath
+        CloudFolder.friendlyPath(path, home: AppEnvironment.current.realHome.path)
+            ?? (path as NSString).abbreviatingWithTildeInPath
     }
 }
 
@@ -457,49 +460,6 @@ final class WindowManager {
 }
 
 // MARK: - Folders
-
-/// A cloud-synced folder found on this Mac, offered as the backup destination.
-struct CloudFolder: Equatable {
-    /// "Google Drive → My Drive/Meeting Archive Backups"
-    let display: String
-    let url: URL
-
-    static let folderName = "Meeting Archive Backups"
-
-    /// The first cloud drive under ~/Library/CloudStorage, where macOS mounts
-    /// Google Drive, Dropbox, OneDrive and Box (MACOS_APP §5.1, step 4).
-    static func detect(_ environment: AppEnvironment) -> CloudFolder? {
-        // The App Store build can't look in another folder until the user
-        // has picked it; setup then opens the Open panel there instead.
-        guard !environment.sandboxed else { return nil }
-        let root = environment.cloudStorageURL
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [])
-            .filter { !$0.hasPrefix(".") }.sorted()
-        for name in names {
-            let drive = root.appendingPathComponent(name)
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: drive.path, isDirectory: &isDirectory), isDirectory.boolValue
-            else { continue }
-            // The folder is "GoogleDrive-you@example.com"; show the service, not the account.
-            let service: String
-            switch name.split(separator: "-").first.map(String.init) ?? name {
-            case "GoogleDrive": service = "Google Drive"
-            case "OneDrive": service = "OneDrive"
-            case "Dropbox": service = "Dropbox"
-            case "Box": service = "Box"
-            case let other: service = other
-            }
-            // Google Drive's own files live one level down, in "My Drive";
-            // a folder beside it is not synced.
-            let myDrive = drive.appendingPathComponent("My Drive")
-            if FileManager.default.fileExists(atPath: myDrive.path) {
-                return CloudFolder(display: "\(service) → My Drive/\(folderName)", url: myDrive.appendingPathComponent(folderName))
-            }
-            return CloudFolder(display: "\(service) → \(folderName)", url: drive.appendingPathComponent(folderName))
-        }
-        return nil
-    }
-}
 
 @MainActor
 enum Panels {

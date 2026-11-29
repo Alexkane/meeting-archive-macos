@@ -11,6 +11,14 @@ What it must be is defined in the reference repository, not here:
 
 ![Setup](docs/screenshots/1-setup-welcome.png)
 
+## Backups
+
+The archive itself always stays on the Mac: a live SQLite file in a synced folder gets uploaded mid-write, overwritten by another Mac's copy, or evicted to save space. The cloud gets checked copies instead (see CHANGELOG 1.1.0):
+
+- **iCloud Drive by default.** Setup suggests iCloud Drive first. The App Store version uses its own iCloud Drive folder (iCloud Drive › Meeting Archive › Backups), which needs no permission dialog. Any other folder is one click away.
+- **Never more than an hour behind.** After meetings are added or changed, `meetings-latest.db.gz` is refreshed within the hour; dated nightly copies are the history (7 daily, 4 weekly, 12 monthly).
+- **A new Mac sets itself up.** If setup finds a backup and there is no archive yet, it offers to bring the newest one back, and keeps backing up to the same place. Run in a real window with a stand-in iCloud Drive: 28 meetings came back intact.
+
 ## Which Macs
 
 - **macOS 14 Sonoma or later**, so the last three releases: 14, 15 Sequoia and 26 Tahoe.
@@ -66,7 +74,7 @@ Two things the first measurement found, both fixed:
 
 What keeps it running without the user thinking about it:
 
-- **One switch**, Settings → General → Keep Meeting Archive running: it opens at login, and if it stops without being asked to (a crash, a force-quit), the helper reopens it quietly the next time an assistant starts. It is never reopened after the user chose Quit, or with the switch off, or before setup.
+- **Asked once, at the end of setup:** "Open Meeting Archive when I log in", ticked to start with in the direct download and unticked in the App Store version (whose rules require consent). The answer is the one switch, Settings → General → Keep Meeting Archive running: it opens at login, and if it stops without being asked to (a crash, a force-quit), the helper reopens it quietly the next time an assistant starts. It is never reopened after the user chose Quit, or with the switch off, or before setup.
 - **Quit says what stops.** A menu-bar app has no window whose absence would show it, so quitting explains once that new meetings and backups pause while searching still works.
 - **If macOS won't open it at login** (the login item is waiting for approval, or the app isn't in Applications), the menu shows it as a problem with the fix, instead of failing silently after the next restart.
 - **Only one copy runs.** A second one quits at launch rather than sync and back up over the first.

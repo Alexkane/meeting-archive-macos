@@ -63,6 +63,11 @@ if [ ! -f build/AppIcon.icns ] || [ scripts/make-icon.swift -nt build/AppIcon.ic
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/"
 
+# No extended attributes inside the bundle. A file copied from Downloads (the
+# provisioning profile, in practice) carries com.apple.quarantine, and the App
+# Store refuses the whole upload over it after accepting it (error 91109).
+xattr -cr "$APP"
+
 # Inside out: the helper first, then the bundle that contains it. Hardened
 # runtime on both, which notarization requires.
 # A secure timestamp with a real identity: notarization refuses a signature
@@ -88,6 +93,26 @@ if [ "${STORE:-0}" = 1 ]; then
         cp Resources/AppStore/MeetingArchive.entitlements "$ENT"
         /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string 5H57QN2QSF.com.kanetechgroup.MeetingArchive" "$ENT"
         /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string 5H57QN2QSF" "$ENT"
+        # iCloud, for backups in the app's own iCloud Drive folder with no
+        # Open panel (ArchiveCore/BackupPlaces.swift). Only with the profile:
+        # these entitlements are ones only a provisioning profile can grant,
+        # so a development build without one leaves them out and simply
+        # finds no iCloud folder.
+        ICLOUD="iCloud.com.kanetechgroup.MeetingArchive"
+        /usr/libexec/PlistBuddy -c "Add :com.apple.developer.icloud-container-identifiers array" \
+            -c "Add :com.apple.developer.icloud-container-identifiers:0 string $ICLOUD" \
+            -c "Add :com.apple.developer.ubiquity-container-identifiers array" \
+            -c "Add :com.apple.developer.ubiquity-container-identifiers:0 string $ICLOUD" \
+            -c "Add :com.apple.developer.icloud-services array" \
+            -c "Add :com.apple.developer.icloud-services:0 string CloudDocuments" \
+            -c "Add :com.apple.developer.icloud-container-environment string Production" "$ENT"
+        # Shows the container's Documents folder in iCloud Drive, as "Meeting Archive".
+        /usr/libexec/PlistBuddy -c "Add :NSUbiquitousContainers dict" \
+            -c "Add :NSUbiquitousContainers:$ICLOUD dict" \
+            -c "Add :NSUbiquitousContainers:$ICLOUD:NSUbiquitousContainerIsDocumentScopePublic bool true" \
+            -c "Add :NSUbiquitousContainers:$ICLOUD:NSUbiquitousContainerName string Meeting Archive" \
+            -c "Add :NSUbiquitousContainers:$ICLOUD:NSUbiquitousContainerSupportedFolderLevels string Any" \
+            "$APP/Contents/Info.plist"
         APP_FLAGS=(--entitlements "$ENT")
     fi
 fi

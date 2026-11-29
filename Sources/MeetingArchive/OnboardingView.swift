@@ -69,9 +69,20 @@ struct OnboardingView: View {
     private let openedAt = Date()
 
     // Backups
-    @State private var detected = CloudFolder.detect(AppEnvironment.current)
+    /// Found in the background when the window opens (`CloudFolder.detect`).
+    @State private var detected: CloudFolder?
+    /// A backup in that folder, offered on the first page when there is no
+    /// archive here yet: a new Mac, or this one after a reinstall.
+    @State private var backupToBringBack: ArchiveStore.FoundBackup?
+    @State private var bringingBack = false
     @State private var backupTarget: CloudFolder?
     @State private var backupStarted = false
+
+    // Done
+    /// Ticked to start with in the direct download, whose buyers came for an
+    /// app that keeps running; unticked in the App Store build, where App
+    /// Review reads a pre-ticked box as the app deciding for the user.
+    @State private var openAtLogin = !AppEnvironment.current.isAppStoreBuild
     @State private var backupProblem: String?
 
     var body: some View {
@@ -114,6 +125,13 @@ struct OnboardingView: View {
         .background(Brand.paper.ignoresSafeArea())
         .task(id: archiveFolder) {
             found = await syncer.peek(at: archiveFolder.appendingPathComponent("meetings.db"))
+            if detected == nil { detected = await CloudFolder.detect(syncer.environment) }
+            // Only where there is nothing to lose: offered over an archive
+            // that has meetings, "bring it back" would be a restore.
+            let here = found?.reduce(0) { $0 + $1.meetings } ?? 0
+            backupToBringBack = here == 0 ? detected.flatMap {
+                ArchiveStore.newestBackup(in: $0.url, stem: "meetings")
+            } : nil
         }
         // Keyed on both moments. Keyed only on the first, a watcher that had
         // run its five minutes was not there when Restart was pressed later,
@@ -153,7 +171,7 @@ struct OnboardingView: View {
                 ? "Let Claude search your meetings and read what was said. One click does it."
                 : "Let Claude search your meetings and read what was said. One button, then one restart."
         case .backups:
-            return "A checked copy of your archive, saved every night in a folder you choose."
+            return "A checked copy of your archive in a folder you choose, never more than an hour behind."
         case .done:
             return "Meeting Archive lives in your menu bar and keeps working on its own."
         }
@@ -194,7 +212,9 @@ struct OnboardingView: View {
                         Button("Used the command-line version? Bring its archive in…") { importCLIArchive() }
                             .buttonStyle(QuietButtonStyle(size: 12))
                     }
-                } else if furthest == .welcome {
+                } else if furthest == .welcome, !archiveImported {
+                    // Not after a backup was brought back here either: the
+                    // restored archive would be left behind in this folder.
                     Button("Choose another folder…") {
                         if let folder = Panels.chooseFolder(prompt: "Use This Folder",
                                                             message: "Choose where to keep your archive.") {
@@ -202,6 +222,21 @@ struct OnboardingView: View {
                         }
                     }
                     .buttonStyle(QuietButtonStyle(size: 12))
+                }
+            }
+            if let backup = backupToBringBack, let folder = detected, !archiveImported {
+                VStack(alignment: .leading, spacing: 5) {
+                    MarginNote("A backup was found",
+                               "In \(folder.service), from \(backup.date.formatted(date: .abbreviated, time: .omitted)).")
+                    if bringingBack {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Bringing it back…").font(.serif(size: 12)).foregroundStyle(Brand.faded)
+                        }
+                    } else {
+                        Button("Bring it back") { bringBack(backup, from: folder) }
+                            .buttonStyle(QuietButtonStyle(size: 12))
+                    }
                 }
             }
             if let archiveImportResult {
@@ -219,7 +254,7 @@ struct OnboardingView: View {
             MarginNote("A record", "Every request is written down on this Mac. Settings → Assistant shows the list.")
         case .backups:
             MarginNote("Where copies go", "Only into the folder you pick. If a cloud drive syncs that folder, that service holds a copy too.")
-            MarginNote("How many", "Seven daily, four weekly and twelve monthly copies are kept; older ones are removed.")
+            MarginNote("How many", "One copy kept up to date through the day, plus seven daily, four weekly and twelve monthly ones; older ones are removed.")
             MarginNote("Checked", "Each copy is opened and verified before it is kept.")
         case .done:
             if case .trial(let days) = syncer.entitlement {
@@ -269,6 +304,33 @@ struct OnboardingView: View {
                 found = await syncer.peek(at: syncer.archiveURL)
             } catch {
                 archiveProblem = "That archive couldn't be brought in. \(errorText(error))"
+            }
+        }
+    }
+
+    /// A new Mac (or a reinstall): put the newest backup back, and keep
+    /// backing up to the same folder, so setting up again is one click.
+    private func bringBack(_ backup: ArchiveStore.FoundBackup, from folder: CloudFolder) {
+        guard syncer.useArchive(folder: archiveFolder) else {
+            archiveProblem = syncer.archiveError ?? "The archive couldn't be opened."
+            return
+        }
+        bringingBack = true
+        Task {
+            defer { bringingBack = false }
+            do {
+                // A new Mac knows the backup's name before it has its contents.
+                try await CloudFolder.ensureDownloaded(backup.url)
+                let count = try await syncer.importArchive(from: backup.url)
+                archiveImported = true
+                archiveImportResult = "\(Format.count(count, "meeting")) brought back from your backup in \(folder.service)."
+                archiveProblem = nil
+                found = await syncer.peek(at: syncer.archiveURL)
+                try? syncer.setBackupFolder(folder.url)
+                backupTarget = folder
+                backupStarted = true
+            } catch {
+                archiveProblem = "The backup couldn't be brought back. \(errorText(error))"
             }
         }
     }
@@ -636,7 +698,8 @@ struct OnboardingView: View {
         guard let folder = Panels.chooseFolder(prompt: "Back Up Here", message: "Choose a folder for your backups.",
                                                start: syncer.environment.cloudStorageURL)
         else { return }
-        backupTarget = CloudFolder(display: Format.path(folder.path), url: folder)
+        backupTarget = CloudFolder(display: Format.path(folder.path), url: folder,
+                                   service: CloudService.name(forPath: folder.path) ?? "")
     }
 
     private func startBackup() {
@@ -665,8 +728,20 @@ struct OnboardingView: View {
                       : "Connect a note-taker in Settings and it will check for new meetings every hour.")
             paragraph(syncer.backupFolder == nil ? "Backups are off. Turn them on in Settings whenever you like."
                       : syncer.backupError != nil ? "The first backup didn't work. Settings → Backups says why; it will try again tonight."
-                      : "It backs up every night.")
-            paragraph("It will open when you log in, and stays quiet unless something needs you.")
+                      : "It backs up within the hour of any change, and keeps a copy for each night.")
+            paragraph("It stays quiet in your menu bar unless something needs you.")
+            // Asked, not assumed. Opening at login (and being reopened by an
+            // assistant if it stops) is the user's choice to make, here, with
+            // the reason beside it: macOS's App Store rules (2.4.5(iii)) refuse
+            // an app that starts at login without consent, and a setting
+            // turned on behind a sentence is not consent.
+            Toggle(isOn: $openAtLogin) {
+                Text("Open Meeting Archive when I log in. Recommended: it keeps new meetings and backups coming without you having to remember.")
+                    .font(.serif(size: 14)).foregroundStyle(Brand.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .toggleStyle(.checkbox)
+            .padding(.top, 4)
             if syncer.totalMeetings > 0 {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("\(Format.count(syncer.totalMeetings, "meeting")) archived")
@@ -785,7 +860,7 @@ struct OnboardingView: View {
                 syncer.refreshClaude(autoRepair: false)
             }
             if step == .done {
-                syncer.finishOnboarding()
+                syncer.finishOnboarding(openAtLogin: openAtLogin)
                 WindowManager.shared.closeOnboarding()
                 return
             }

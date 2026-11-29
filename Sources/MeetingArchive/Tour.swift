@@ -42,13 +42,13 @@ enum Tour {
         log.append("no plan: \(await syncer.connectGranola(key: "grn_noplan"))")
         log.append("good key: \(await syncer.connectGranola(key: "grn_test"))")
         await wait { !syncer.isSyncing && syncer.sources.contains { $0.source == "granola" && $0.lastOK != nil } }
-        if let cloud = CloudFolder.detect(environment) {
+        if let cloud = await CloudFolder.detect(environment) {
             log.append("backup folder: \(cloud.display)")
             do { try syncer.setBackupFolder(cloud.url) } catch { log.append("backup folder failed: \(errorText(error))") }
             await wait { !syncer.isBackingUp && (syncer.lastBackup != nil || syncer.backupError != nil) }
         }
         do { try syncer.connectClaude() } catch { log.append("claude failed: \(errorText(error))") }
-        syncer.finishOnboarding()
+        syncer.finishOnboarding(openAtLogin: true)
         await syncer.refresh()
         log.append("sources: \(syncer.sourceLines)")
         log.append("problems: \(syncer.problems.map(\.title))")

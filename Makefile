@@ -20,7 +20,8 @@ app:
 # One sequential job: start the stand-in Granola, run the tour, stop the server.
 tour: app
 	@rm -rf build/tour-home build/tour && mkdir -p "build/tour-home/Library/Application Support/Claude" \
-		"build/tour-home/Library/CloudStorage/GoogleDrive-you@example.com/My Drive"
+		"build/tour-home/Library/CloudStorage/GoogleDrive-you@example.com/My Drive" \
+		"build/tour-home/Library/Mobile Documents/com~apple~CloudDocs"
 	@python3 scripts/fake-granola.py 18765 & echo $$! > build/fake-granola.pid; sleep 1
 	@-defaults delete com.kanetechgroup.MeetingArchive.testhome 2>/dev/null
 	-MEETING_ARCHIVE_HOME="$(CURDIR)/build/tour-home" MEETING_ARCHIVE_GRANOLA_URL=http://127.0.0.1:18765 \
@@ -38,7 +39,8 @@ tour: app
 APPEARANCE ?= light
 preview: app
 	@rm -rf build/preview-home && mkdir -p "build/preview-home/Library/Application Support/Claude" \
-		"build/preview-home/Library/CloudStorage/GoogleDrive-you@example.com/My Drive"
+		"build/preview-home/Library/CloudStorage/GoogleDrive-you@example.com/My Drive" \
+		"build/preview-home/Library/Mobile Documents/com~apple~CloudDocs"
 	@-defaults delete com.kanetechgroup.MeetingArchive.testhome 2>/dev/null
 	@python3 scripts/fake-granola.py 18765 & echo $$! > build/fake-granola.pid; sleep 1
 	-MEETING_ARCHIVE_HOME="$(CURDIR)/build/preview-home" MEETING_ARCHIVE_GRANOLA_URL=http://127.0.0.1:18765 \
