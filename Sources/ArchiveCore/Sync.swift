@@ -152,7 +152,7 @@ public actor Refresher {
             let store = try ArchiveStore(url: archiveURL())
             for factory in sources {
                 do {
-                    let source = try factory()
+                    let source = try await offThePool(factory)
                     let result = try await store.incrementalSync(source)
                     report.append("\(source.name): \(result.inserted) new, \(result.updated) updated")
                 } catch {
@@ -165,6 +165,23 @@ public actor Refresher {
             log("refresh failed: \(errorText(error))")
         }
         return report
+    }
+
+    /// Run a call that may block (building a source reads the Keychain, which
+    /// waits for as long as macOS is asking the user) on a thread of its own.
+    ///
+    /// Not on Swift's task pool, which has about one thread per core. Blocked
+    /// there, it held one of a GitHub runner's three threads, the tasks around
+    /// it held the rest, and the timer that answers the assistant after
+    /// `waitingAtMost` had nowhere to run: 1.7 s for a 0.2 s limit. With the
+    /// pool cut to one thread (LIBDISPATCH_COOPERATIVE_POOL_STRICT=1) the
+    /// limit was not kept at all.
+    private static func offThePool<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(with: Result { try work() })
+            }
+        }
     }
 }
 
