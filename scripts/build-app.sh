@@ -63,11 +63,6 @@ if [ ! -f build/AppIcon.icns ] || [ scripts/make-icon.swift -nt build/AppIcon.ic
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/"
 
-# No extended attributes inside the bundle. A file copied from Downloads (the
-# provisioning profile, in practice) carries com.apple.quarantine, and the App
-# Store refuses the whole upload over it after accepting it (error 91109).
-xattr -cr "$APP"
-
 # Inside out: the helper first, then the bundle that contains it. Hardened
 # runtime on both, which notarization requires.
 # A secure timestamp with a real identity: notarization refuses a signature
@@ -88,7 +83,9 @@ if [ "${STORE:-0}" = 1 ]; then
         # The App Store's provisioning profile says which team and app this is.
         # Its entitlements must then be in the signature too, or upload refuses
         # the app: the application identifier and the team.
-        cp "$PROFILE" "$APP/Contents/embedded.provisionprofile"
+        # -X: without extended attributes. A profile downloaded with a browser
+        # carries com.apple.quarantine (see the xattr line before signing).
+        cp -X "$PROFILE" "$APP/Contents/embedded.provisionprofile"
         ENT="build/MeetingArchive.store.entitlements"
         cp Resources/AppStore/MeetingArchive.entitlements "$ENT"
         /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string 5H57QN2QSF.com.kanetechgroup.MeetingArchive" "$ENT"
@@ -116,6 +113,14 @@ if [ "${STORE:-0}" = 1 ]; then
         APP_FLAGS=(--entitlements "$ENT")
     fi
 fi
+# No extended attributes anywhere in the bundle, cleared here, after the last
+# file is copied in and just before signing. A file copied from Downloads (the
+# provisioning profile, in practice) carries com.apple.quarantine, and the App
+# Store refuses the whole upload over it after accepting it (ITMS-91109, build
+# 11). Cleared earlier in this script, as it first was, the profile copied in
+# afterwards kept its tag; build 13 got through only because that profile
+# had been cleared by hand.
+xattr -cr "$APP"
 codesign --force --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} ${HELPER_FLAGS[@]+"${HELPER_FLAGS[@]}"} --sign "$IDENTITY" "$APP/Contents/Helpers/meeting-archive-mcp"
 codesign --force --options runtime ${TIMESTAMP[@]+"${TIMESTAMP[@]}"} ${APP_FLAGS[@]+"${APP_FLAGS[@]}"} --sign "$IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
