@@ -142,14 +142,13 @@ Not in `MACOS_APP.md`; added on request. The decisions are recorded at the top o
 - When the trial lapses, syncing, sync-on-read and scheduled backups pause. Searching, reading, exporting, restoring, manual backups and Claude's access to what is already archived never stop.
 - A licence key is a signed statement (Ed25519) checked offline. No licence server, so the app still talks only to the providers the user connected.
 
-Before selling:
+To issue a licence:
 
 ```sh
-swift run license-tool keygen            # new signing key; put the printed public key in Licensing.publicKey
 swift run license-tool issue buyer@example.com
 ```
 
-The key built in now is a **development key** (its private half is `license-private-key.dev.txt`, gitignored). `Licensing.purchaseURL` is nil, so the app says purchasing isn't open yet.
+The key built in is the production key; its private half (`license-private-key.txt`, gitignored) exists only with the seller. `Licensing.purchaseURL` is nil, so the app says purchasing isn't open yet.
 
 ## Not done
 

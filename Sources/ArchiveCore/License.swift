@@ -27,10 +27,13 @@ public enum Licensing {
 
     /// The public half of the key licences are signed with (raw Ed25519, base64).
     ///
-    /// THIS IS A DEVELOPMENT KEY, generated when the app was first built. Before
-    /// selling, run `swift run license-tool keygen`, keep the private key
-    /// somewhere safe outside the repository, and put the new public key here.
-    public static let publicKey = "PRnJ62MjIPditg3RModiN6JXpbmvrIrg9w5ZdUZYeKA="
+    /// The production key, made with `swift run license-tool keygen` on
+    /// 2026-11-29. Its private half is not in this repository and never was:
+    /// whoever holds it can issue licences, and if it is lost no more can be
+    /// issued without shipping a build with a new key here. (The key this
+    /// replaced was a development one; scripts/release.sh still knows it by
+    /// sight and refuses to release a build that carries it.)
+    public static let publicKey = "bdNH6QIJUp0Leag5TqzpZ+a9baE7bXHxoU/uzmmVWVs="
 }
 
 /// What a licence key says, once its signature has checked out.
